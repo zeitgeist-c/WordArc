@@ -22,10 +22,11 @@ import threading
 from PyQt6.QtCore import QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QGuiApplication, QIcon, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton, QTextEdit,
-                             QToolButton, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
+                             QTextEdit, QToolButton, QVBoxLayout, QWidget)
 
 import api
+import theme
 from config import (SELECTION_EXPLAIN_PROMPT, SELECTION_SUMMARIZE_PROMPT,
                     SELECTION_TRANSLATE_PROMPT)
 from i18n import t
@@ -420,7 +421,24 @@ def _read_window_selection(top, pid: int, hwnd: int) -> Selection | None:
     return None
 
 
-def _bar_icon(name, color="#e9edf5"):
+_LIVE_BARS: list = []
+
+
+def set_theme(colors):
+    """Apply the central WordArc palette to existing selection toolbars."""
+    alive = []
+    for bar in list(_LIVE_BARS):
+        try:
+            bar.restyle(colors)
+            alive.append(bar)
+        except RuntimeError:
+            pass
+    _LIVE_BARS[:] = alive
+
+
+def _bar_icon(name, color=None):
+    if color is None:
+        color = theme.palette().text
     """Small vector glyphs matching the screenshot toolbar's look."""
     paths = {
         "copy": '<rect x="8" y="8" width="12" height="13" rx="2"/>'
@@ -465,32 +483,56 @@ class SelectionResultDialog(QDialog):
         self._text = str(text or "")
         self.setWindowTitle(title)
         self.setMinimumSize(self.MIN_WIDTH, 220)
-        self.setStyleSheet("""
-            SelectionResultDialog {
-                background: #20242e;
-            }
-            QTextEdit {
-                background: #262c38; color: #e9edf5;
-                border: 1px solid #444b5c; border-radius: 8px;
-                padding: 10px 12px;
-                font-size: 14px;
-            }
-            QPushButton {
-                background: #383f50; color: #e9edf5;
-                border: 1px solid #59647b; border-radius: 6px;
-                padding: 6px 12px;
-            }
-            QPushButton:hover { background: #454d63; }
-            QPushButton:default { border-color: #7c8aff; }
+        colors = theme.palette()
+        self.setStyleSheet(f"""
+            SelectionResultDialog {{
+                background: {colors.window};
+            }}
+            QTextEdit {{
+                background: {colors.surface};
+                color: {colors.text};
+                border: 1px solid {colors.border};
+                border-radius: 10px;
+                padding: 12px 14px;
+                font-size: 10.5pt;
+                selection-background-color: {colors.primary};
+                selection-color: #FFFFFF;
+            }}
+            QPushButton {{
+                background: {colors.surface_alt};
+                color: {colors.text};
+                border: 1px solid {colors.border};
+                border-radius: 8px;
+                padding: 6px 14px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background: {colors.hover};
+                border-color: {colors.violet};
+            }}
+            QPushButton#primaryButton {{
+                background: {colors.primary};
+                color: #FFFFFF;
+                border: 1px solid {colors.primary};
+                font-weight: 700;
+            }}
+            QPushButton#primaryButton:hover {{
+                background: {colors.primary_hover};
+                border-color: {colors.primary_hover};
+            }}
         """)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(10)
         self._view = QTextEdit(self)
         self._view.setReadOnly(True)
         self._view.setPlainText(self._text)
         self._view.setAccessibleName(title)
         layout.addWidget(self._view)
         row = QHBoxLayout()
+        row.setSpacing(8)
         self.copy_button = QPushButton(t("Copy"), self)
+        self.copy_button.setObjectName("primaryButton")
         self.copy_button.setDefault(True)
         self.copy_button.clicked.connect(self._copy)
         row.addWidget(self.copy_button)
@@ -580,30 +622,18 @@ class SelectionBar(QWidget):
                          | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setStyleSheet("""
-            SelectionBar {
-                background: #20242e; border: 1px solid #444b5c;
-                border-radius: 10px;
-            }
-            QToolButton {
-                background: transparent; border: 1px solid transparent;
-                border-radius: 6px; padding: 0; color: #e9edf5;
-            }
-            QToolButton:hover { background: #383f50; border-color: #59647b; }
-            QToolButton:pressed { background: #63518a; }
-            QToolTip { background: #20242e; color: #ffffff;
-                       border: 1px solid #59647b; }
-        """)
         self._text = ""
         row = QHBoxLayout(self)
-        row.setContentsMargins(6, 6, 6, 6)
-        row.setSpacing(2)
+        row.setContentsMargins(6, 5, 6, 5)
+        row.setSpacing(3)
         self.buttons = {}
+        self._divider = QFrame(self)
+        self._divider.setObjectName("barDivider")
+        self._divider.setFixedSize(1, 18)
         for kind, label in self.ACTIONS:
             button = QToolButton(self)
-            button.setIcon(_bar_icon(kind))
-            button.setIconSize(QSize(17, 17))
-            button.setFixedSize(30, 30)
+            button.setIconSize(QSize(16, 16))
+            button.setFixedSize(32, 32)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setToolTip(t(label))
             button.setAccessibleName(t(label))
@@ -617,14 +647,63 @@ class SelectionBar(QWidget):
                     self.action_requested.emit(action, self._text))
             self.buttons[kind] = button
             row.addWidget(button)
+            if kind == "copy":
+                row.addWidget(self._divider)
         self._busy_label = QLabel(self)
-        self._busy_label.setStyleSheet("color: #e9edf5; padding: 4px 8px;")
+        self._busy_label.setObjectName("barBusy")
         self._busy_label.hide()
         row.addWidget(self._busy_label)
+        self.restyle()
+        _LIVE_BARS.append(self)
         self.hide()
+
+    def restyle(self, colors=None):
+        colors = colors or theme.palette()
+        self.setStyleSheet(f"""
+            SelectionBar {{
+                background: {colors.surface};
+                border: 1px solid {colors.border};
+                border-radius: 11px;
+            }}
+            QFrame#barDivider {{
+                background: {colors.border};
+                border: 0;
+                margin: 0 2px;
+            }}
+            QToolButton {{
+                background: transparent;
+                border: 1px solid transparent;
+                border-radius: 7px;
+                padding: 0;
+                color: {colors.text};
+            }}
+            QToolButton:hover {{
+                background: {colors.hover};
+                border-color: {colors.violet};
+            }}
+            QToolButton:pressed {{
+                background: {colors.selected};
+                border-color: {colors.primary};
+            }}
+            QLabel#barBusy {{
+                color: {colors.text};
+                padding: 4px 10px;
+                font-weight: 600;
+            }}
+            QToolTip {{
+                background: {colors.surface};
+                color: {colors.text};
+                border: 1px solid {colors.border};
+                border-radius: 7px;
+                padding: 5px 8px;
+            }}
+        """)
+        for kind, button in self.buttons.items():
+            button.setIcon(_bar_icon(kind, colors.text))
 
     def show_busy(self, message):
         """Swap the buttons for a waiting line while the AI answers."""
+        self._divider.hide()
         for button in self.buttons.values():
             button.hide()
         self._busy_label.setText(message)
@@ -636,6 +715,7 @@ class SelectionBar(QWidget):
     def show_idle(self):
         """Bring the buttons back; the bar keeps whatever visibility it has."""
         self._busy_label.hide()
+        self._divider.show()
         for button in self.buttons.values():
             button.show()
 

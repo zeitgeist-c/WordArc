@@ -38,16 +38,46 @@ class Palette:
 
 
 DARK = Palette(
-    "dark", "#141419", "#202029", "#2D2D3A", "#3E3E4C", "#F3F3F5",
-    "#A1A1AD", "#9475EC", "#AD93F2", "#32323E", "#3A3550",
-    "#FF6B7A", "#F5B84B", "#48D597",
-    "#6545E8", "#6D4AFF", "#4E36C8", "#C9334E", "#211F2D",
+    "dark",
+    "#101116",   # window: deep obsidian-slate canvas
+    "#181A22",   # surface: elevated card / rail surface
+    "#222531",   # surface_alt: inputs, secondary buttons, nested wells
+    "#2E3242",   # border: crisp 1px hairlines
+    "#F2F4F8",   # text: high-contrast soft white
+    "#8E95A8",   # muted: legible secondary slate
+    "#9D84FF",   # violet: luminous focus & accent
+    "#56CCF2",   # cyan: distinct secondary channel / busy accent
+    "#282C3B",   # hover: subtle surface lift
+    "#2B2545",   # selected: refined violet-tinted active state
+    "#FF6B7A",   # danger: clear error/destructive ink
+    "#F5B84B",   # warning: warm amber
+    "#3DD68C",   # success: crisp emerald
+    "#6D4AFF",   # primary: signature WordArc electric violet
+    "#7757FF",   # primary_hover: luminous hover lift (WCAG AA on white)
+    "#5636D9",   # primary_pressed: grounded press state
+    "#D93654",   # danger_fill: solid destructive hover fill
+    "#241F3A",   # chip_bg: soft violet chip backdrop
 )
 LIGHT = Palette(
-    "light", "#F4F6FA", "#FFFFFF", "#EDF1F7", "#D9DFEA", "#18202D",
-    "#5D6675", "#6D4AFF", "#087E99", "#E8ECF4", "#EDE9FE",
-    "#D83A52", "#A86600", "#16835B",
-    "#6D4AFF", "#087E99", "#6D4AFF", "#D83A52", "#F0F1FA",
+    "light",
+    "#F3F5F9",   # window: clean cool-neutral Windows 11 canvas
+    "#FFFFFF",   # surface: pure white elevated cards
+    "#F6F8FC",   # surface_alt: subtle recessed inputs & secondary buttons
+    "#DCE1EC",   # border: crisp neutral hairline
+    "#161B26",   # text: deep ink for high contrast
+    "#5F687B",   # muted: balanced slate gray
+    "#6D4AFF",   # violet: signature electric violet
+    "#0891B2",   # cyan: refined teal-cyan
+    "#EBF0F7",   # hover: gentle slate wash
+    "#EFEAFF",   # selected: soft violet wash
+    "#D92D4B",   # danger: crisp crimson
+    "#B86E00",   # warning: accessible amber
+    "#12805C",   # success: accessible emerald
+    "#6D4AFF",   # primary: signature WordArc electric violet
+    "#5B38EB",   # primary_hover: deeper violet hover (no abrupt hue shift)
+    "#4B2BC7",   # primary_pressed: grounded press state
+    "#D92D4B",   # danger_fill: solid destructive hover fill
+    "#F2EEFF",   # chip_bg: delicate violet chip backdrop
 )
 
 
@@ -86,68 +116,176 @@ def _mix(base: str, accent: str, ratio: float) -> str:
 
 
 def stylesheet(colors: Palette) -> str:
+    subtle_border = _mix(colors.surface, colors.border, 0.72)
+    danger_border = _mix(colors.border, colors.danger, 0.40)
+    save_bg = _mix(colors.surface, colors.primary, 0.14 if colors.mode == "dark" else 0.08)
+    save_border = _mix(colors.border, colors.violet, 0.65)
+    save_hover_bg = colors.primary
+    input_hover_bg = _mix(colors.surface_alt, colors.violet, 0.08)
     return f"""
     * {{
-        font-family: "Segoe UI Variable", "Segoe UI";
+        font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI";
         font-size: 10pt;
         color: {colors.text};
     }}
-    QGroupBox {{ background: transparent; }}
-    QDialog, QMainWindow, QWidget#settingsRoot {{ background: {colors.window}; }}
-    QLabel#brandName {{ font-size: 15pt; font-weight: 700; }}
-    QFrame#headerRule {{ background: {colors.border}; border: 0; }}
+    QDialog, QMainWindow, QWidget#settingsRoot {{
+        background: {colors.window};
+    }}
+    QLabel#brandName {{
+        font-size: 14.5pt;
+        font-weight: 700;
+        letter-spacing: -0.2px;
+    }}
+    QFrame#headerRule {{
+        background: {colors.border};
+        border: 0;
+    }}
     QLabel#muted, QLabel#pageDescription, QLabel#cardDescription {{
         color: {colors.muted};
     }}
+    QLabel#pageDescription {{
+        font-size: 10pt;
+        padding: 2px 0;
+    }}
+    QLabel#statValue {{
+        font-size: 18pt;
+        font-weight: 700;
+        color: {colors.text};
+    }}
+    QLabel#recordStatus {{
+        color: {colors.muted};
+        font-size: 9.5pt;
+        font-weight: 600;
+        padding: 2px 2px 4px 2px;
+    }}
     QWidget#tabCard, QWidget#pageCard {{
-        background: {colors.surface};
-        border: 1px solid {colors.border};
-        border-radius: 14px;
+        background: transparent;
+        border: 0;
     }}
     QWidget#page, QScrollArea, QScrollArea > QWidget > QWidget {{
         background: transparent;
     }}
+
+    /* ---- Navigation rails ---- */
+    QListWidget#navRail {{
+        background: {colors.surface};
+        border: 1px solid {colors.border};
+        border-radius: 12px;
+        padding: 6px;
+        outline: 0;
+    }}
+    QListWidget#navRail:hover {{
+        background: {colors.surface};
+        border-color: {colors.border};
+    }}
+    QListWidget#navRail::item {{
+        padding: 9px 12px;
+        margin: 2px 0;
+        border-radius: 8px;
+        border-left: 3px solid transparent;
+        color: {colors.muted};
+        font-weight: 500;
+    }}
+    QListWidget#navRail::item:hover {{
+        background: {colors.hover};
+        color: {colors.text};
+    }}
+    QListWidget#navRail::item:selected {{
+        background: {colors.selected};
+        border-left: 3px solid {colors.primary};
+        color: {colors.text};
+        font-weight: 600;
+    }}
+
+    QListWidget#settingsSectionList {{
+        background: {colors.surface};
+        border: 1px solid {colors.border};
+        border-radius: 12px;
+        padding: 6px;
+        outline: 0;
+    }}
+    QListWidget#settingsSectionList:hover {{
+        background: {colors.surface};
+        border-color: {colors.border};
+    }}
+    QListWidget#settingsSectionList::item {{
+        padding: 8px 10px;
+        margin: 2px 0;
+        border-radius: 7px;
+        border-left: 3px solid transparent;
+        color: {colors.muted};
+        font-weight: 500;
+    }}
+    QListWidget#settingsSectionList::item:hover {{
+        background: {colors.hover};
+        color: {colors.text};
+    }}
+    QListWidget#settingsSectionList::item:selected {{
+        background: {colors.selected};
+        border-left: 3px solid {colors.primary};
+        color: {colors.text};
+        font-weight: 600;
+    }}
+
+    /* ---- Elevated cards ---- */
     QGroupBox {{
-        background: transparent;
-        border: 0;
-        border-bottom: 1px solid {colors.border};
-        border-radius: 0;
-        margin-top: 10px;
-        padding: 6px 4px 10px 4px;
+        background: {colors.surface};
+        border: 1px solid {colors.border};
+        border-radius: 14px;
+        margin-top: 0px;
+        padding: 36px 14px 14px 14px;
         font-weight: 600;
     }}
     QGroupBox::title {{
-        subcontrol-origin: margin;
+        subcontrol-origin: padding;
+        subcontrol-position: top left;
         left: 14px;
-        padding: 0 8px;
+        top: 12px;
+        padding: 0;
         color: {colors.text};
         background: transparent;
-        font-size: 11pt;
+        font-size: 10.5pt;
         font-weight: 700;
     }}
+    QGroupBox#statCard, QGroupBox#keyCard {{
+        background: {colors.surface_alt};
+        border: 1px solid {subtle_border};
+        border-radius: 10px;
+        margin-top: 0px;
+        padding: 10px 12px;
+    }}
+    QGroupBox#nestedCard {{
+        background: {colors.surface_alt};
+        border: 1px solid {subtle_border};
+        border-radius: 10px;
+        margin-top: 4px;
+        padding: 32px 12px 12px 12px;
+    }}
+
     QTabWidget#settingsTabs::pane {{ background: transparent; border: 0; }}
     QTabWidget#panelTabs::pane {{ background: transparent; border: 0; }}
     QFrame#selectionPopup {{
         background: {colors.surface};
         border: 1px solid {colors.border};
-        border-radius: 10px;
+        border-radius: 12px;
     }}
     QWidget#sharedAiNote {{
         background: {colors.surface_alt};
-        border: 1px solid {colors.border};
+        border: 1px solid {subtle_border};
         border-radius: 10px;
     }}
     QTabWidget#settingsTabs QTabBar::tab {{
         background: transparent;
         border: 0;
-        border-radius: 9px;
-        padding: 9px 16px;
+        border-radius: 8px;
+        padding: 8px 14px;
         margin: 0 6px 8px 0;
         color: {colors.muted};
         font-weight: 500;
     }}
     QTabWidget#settingsTabs QTabBar::tab:hover {{
-        background: {colors.hover}; color: {colors.text};
+        background: {colors.hover};
+        color: {colors.text};
     }}
     QTabWidget#settingsTabs QTabBar::tab:selected {{
         background: {colors.selected};
@@ -157,31 +295,40 @@ def stylesheet(colors: Palette) -> str:
     QTabWidget#panelTabs QTabBar::tab {{
         padding: 6px 12px;
         margin: 0 4px 6px 0;
-        font-weight: 500;
+        font-weight: 600;
     }}
+
+    /* ---- Inputs & lists ---- */
     QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget {{
         background: {colors.surface_alt};
         border: 1px solid {colors.border};
         border-radius: 8px;
         padding: 6px 10px;
         selection-background-color: {colors.primary};
-        selection-color: white;
+        selection-color: #FFFFFF;
     }}
     QLineEdit:hover, QPlainTextEdit:hover, QComboBox:hover,
     QSpinBox:hover, QDoubleSpinBox:hover, QListWidget:hover {{
-        background: {colors.selected}; border-color: {colors.violet};
+        background: {input_hover_bg};
+        border-color: {colors.violet};
     }}
     QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus,
     QSpinBox:focus, QDoubleSpinBox:focus {{
-        border: 2px solid {colors.violet}; padding: 5px 9px;
+        background: {colors.surface_alt};
+        border: 2px solid {colors.violet};
+        padding: 5px 9px;
     }}
     QComboBox, QSpinBox, QDoubleSpinBox {{ min-height: 22px; }}
-    QComboBox::drop-down {{ border: 0; width: 24px; }}
-    QComboBox::down-arrow {{ image: url("{brand_asset('chevron-down.svg').as_posix()}"); width: 16px; height: 16px; }}
+    QComboBox::drop-down {{ border: 0; width: 26px; }}
+    QComboBox::down-arrow {{
+        image: url("{brand_asset('chevron-down.svg').as_posix()}");
+        width: 15px;
+        height: 15px;
+    }}
     QComboBox QAbstractItemView {{
-        background: {colors.surface_alt};
+        background: {colors.surface};
         border: 1px solid {colors.border};
-        border-radius: 8px;
+        border-radius: 10px;
         outline: 0;
         /* No padding here on purpose. The popup is sized from the view's own
            height before the stylesheet is applied, so padding inside the view
@@ -194,155 +341,312 @@ def stylesheet(colors: Palette) -> str:
         selection-color: {colors.text};
     }}
     QComboBox QAbstractItemView::item {{
-        padding: 6px 8px; margin: 2px 0; border-radius: 6px;
+        padding: 6px 10px;
+        margin: 2px 0;
+        border-radius: 6px;
     }}
     QComboBox QAbstractItemView::item:selected {{
-        background: {colors.selected}; color: {colors.text};
+        background: {colors.selected};
+        color: {colors.text};
     }}
     QComboBox QAbstractItemView::item:hover {{
-        background: {colors.hover}; color: {colors.text};
+        background: {colors.hover};
+        color: {colors.text};
     }}
     QSpinBox::up-button, QSpinBox::down-button,
     QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
-        background: transparent; border: 0; width: 22px;
+        background: transparent;
+        border: 0;
+        width: 22px;
     }}
     QSpinBox::up-button:hover, QSpinBox::down-button:hover,
     QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{
-        background: {colors.hover}; border-radius: 4px;
+        background: {colors.hover};
+        border-radius: 4px;
     }}
-    QListWidget {{ padding: 4px; }}
-    QListWidget::item {{ padding: 6px 8px; margin: 2px 0; border-radius: 6px; }}
-    QListWidget::item:selected {{ background: {colors.selected}; color: {colors.text}; }}
-    QListWidget::item:hover {{ background: {colors.hover}; }}
+    QListWidget {{ padding: 4px; outline: 0; }}
+    QListWidget::item {{
+        padding: 7px 10px;
+        margin: 2px 0;
+        border-radius: 7px;
+    }}
+    QListWidget::item:selected {{
+        background: {colors.selected};
+        color: {colors.text};
+    }}
+    QListWidget::item:hover {{
+        background: {colors.hover};
+    }}
+
+    /* ---- Buttons (clear single-primary hierarchy) ---- */
     QPushButton {{
         min-height: 24px;
         background: {colors.surface_alt};
         border: 1px solid {colors.border};
         border-radius: 8px;
-        padding: 6px 12px;
+        padding: 6px 13px;
         font-weight: 600;
         color: {colors.text};
     }}
-    QPushButton:hover {{ background: {colors.selected}; border-color: {colors.violet}; }}
+    QPushButton:hover {{
+        background: {colors.hover};
+        border-color: {colors.violet};
+    }}
     QPushButton:pressed {{
-        background: {colors.primary_pressed}; border-color: {colors.primary_pressed}; color: white;
+        background: {colors.selected};
+        border-color: {colors.primary};
     }}
     QPushButton#primaryButton {{
-        color: white;
+        min-height: 28px;
+        color: #FFFFFF;
         background: {colors.primary};
         border: 1px solid {colors.primary};
-        padding: 5px 16px;
+        border-radius: 9px;
+        padding: 6px 18px;
         font-weight: 700;
     }}
     QPushButton#primaryButton:hover {{
-        background: {colors.primary_hover}; border-color: {colors.primary_hover};
+        background: {colors.primary_hover};
+        border-color: {colors.primary_hover};
     }}
     QPushButton#primaryButton:pressed {{
-        background: {colors.primary_pressed}; border-color: {colors.primary_pressed};
+        background: {colors.primary_pressed};
+        border-color: {colors.primary_pressed};
+    }}
+    QPushButton#saveButton {{
+        min-height: 26px;
+        color: {colors.text};
+        background: {save_bg};
+        border: 1px solid {save_border};
+        border-radius: 9px;
+        padding: 6px 20px;
+        font-weight: 700;
+    }}
+    QPushButton#saveButton:hover {{
+        color: #FFFFFF;
+        background: {save_hover_bg};
+        border-color: {save_hover_bg};
+    }}
+    QPushButton#saveButton:pressed {{
+        color: #FFFFFF;
+        background: {colors.primary_pressed};
+        border-color: {colors.primary_pressed};
+    }}
+    QPushButton#headerButton {{
+        min-height: 22px;
+        background: {colors.surface};
+        border: 1px solid {colors.border};
+        border-radius: 8px;
+        padding: 5px 12px;
+        font-weight: 600;
+        color: {colors.text};
+    }}
+    QPushButton#headerButton:hover {{
+        background: {colors.hover};
+        border-color: {colors.violet};
+    }}
+    QPushButton#pageSettingsButton {{
+        min-height: 22px;
+        background: transparent;
+        border: 1px solid {colors.border};
+        border-radius: 8px;
+        padding: 5px 12px;
+        font-weight: 600;
+        color: {colors.muted};
+    }}
+    QPushButton#pageSettingsButton:hover {{
+        background: {colors.hover};
+        border-color: {colors.violet};
+        color: {colors.text};
     }}
     QPushButton#accentButton {{
-        background: transparent; border: 1px solid {colors.violet}; color: {colors.text};
+        background: transparent;
+        border: 1px solid {colors.violet};
+        color: {colors.text};
     }}
     QPushButton#accentButton:hover {{
-        background: {colors.primary}; border-color: {colors.primary}; color: white;
+        background: {colors.primary};
+        border-color: {colors.primary};
+        color: #FFFFFF;
     }}
     QPushButton#dangerButton {{
-        background: transparent; border: 1px solid {colors.border}; color: {colors.danger};
+        background: transparent;
+        border: 1px solid {danger_border};
+        color: {colors.danger};
     }}
     QPushButton#dangerButton:hover {{
-        background: {colors.danger_fill}; border-color: {colors.danger_fill}; color: white;
+        background: {colors.danger_fill};
+        border-color: {colors.danger_fill};
+        color: #FFFFFF;
     }}
-    QPushButton:focus, QPushButton#accentButton:focus, QPushButton#dangerButton:focus {{
-        border: 2px solid {colors.violet}; padding: 5px 11px;
+    QPushButton:focus, QPushButton#accentButton:focus,
+    QPushButton#dangerButton:focus, QPushButton#headerButton:focus,
+    QPushButton#pageSettingsButton:focus {{
+        border: 2px solid {colors.violet};
+        padding: 5px 12px;
     }}
     QPushButton#primaryButton:focus {{
-        border: 2px solid {colors.violet}; padding: 4px 15px;
+        border: 2px solid {colors.violet};
+        padding: 5px 17px;
+    }}
+    QPushButton#saveButton:focus {{
+        border: 2px solid {colors.violet};
+        padding: 5px 19px;
     }}
     QPushButton:disabled, QPushButton#primaryButton:disabled,
-    QPushButton#accentButton:disabled, QPushButton#dangerButton:disabled {{
-        color: {colors.muted}; background: {colors.window}; border-color: {colors.border};
+    QPushButton#saveButton:disabled, QPushButton#accentButton:disabled,
+    QPushButton#dangerButton:disabled {{
+        color: {colors.muted};
+        background: {colors.window};
+        border-color: {colors.border};
     }}
-    QCheckBox {{ spacing: 10px; padding: 2px 0; }}
+
+    /* ---- Checkboxes (clear checked ring state) ---- */
+    QCheckBox {{ spacing: 10px; padding: 3px 0; }}
     QCheckBox::indicator {{ width: 18px; height: 18px; }}
     QCheckBox::indicator:unchecked {{
-        background: {colors.surface_alt}; border: 1px solid {colors.border};
+        background: {colors.surface_alt};
+        border: 1.5px solid {colors.border};
         border-radius: 5px;
     }}
-    QCheckBox::indicator:unchecked:hover {{ border-color: {colors.violet}; }}
+    QCheckBox::indicator:unchecked:hover {{
+        border-color: {colors.violet};
+        background: {colors.hover};
+    }}
     QCheckBox::indicator:checked {{
-        background: {colors.primary}; border: 1px solid {colors.primary};
+        background: #FFFFFF;
+        border: 5px solid {colors.primary};
         border-radius: 5px;
     }}
+    QCheckBox::indicator:checked:hover {{
+        border-color: {colors.primary_hover};
+    }}
+
+    /* ---- Slim scrollbars ---- */
     QScrollBar:vertical {{
-        background: transparent; width: 12px; margin: 2px 2px 2px 2px;
+        background: transparent;
+        width: 12px;
+        margin: 2px 1px 2px 1px;
     }}
     QScrollBar::handle:vertical {{
-        background: {colors.border}; border-radius: 4px; min-height: 36px;
+        background: {colors.border};
+        border-radius: 4px;
+        min-height: 36px;
     }}
     QScrollBar::handle:vertical:hover {{ background: {colors.violet}; }}
-    QScrollBar::handle:vertical:pressed {{ background: {colors.cyan}; }}
+    QScrollBar::handle:vertical:pressed {{ background: {colors.primary}; }}
     QScrollBar:horizontal {{
-        background: transparent; height: 12px; margin: 2px 2px 2px 2px;
+        background: transparent;
+        height: 12px;
+        margin: 1px 2px 1px 2px;
     }}
     QScrollBar::handle:horizontal {{
-        background: {colors.border}; border-radius: 4px; min-width: 36px;
+        background: {colors.border};
+        border-radius: 4px;
+        min-width: 36px;
     }}
     QScrollBar::handle:horizontal:hover {{ background: {colors.violet}; }}
     QScrollBar::add-line, QScrollBar::sub-line {{
-        background: none; border: 0; width: 0; height: 0;
+        background: none;
+        border: 0;
+        width: 0;
+        height: 0;
     }}
     QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+
+    /* ---- Menus, tooltips, tabs & feedback ---- */
     QToolTip {{
-        background: {colors.surface}; color: {colors.text};
-        border: 1px solid {colors.border}; padding: 6px;
+        background: {colors.surface};
+        color: {colors.text};
+        border: 1px solid {colors.border};
+        border-radius: 7px;
+        padding: 6px 9px;
     }}
     QMenu {{
-        background: {colors.surface}; color: {colors.text};
-        border: 1px solid {colors.border}; border-radius: 10px; padding: 6px;
+        background: {colors.surface};
+        color: {colors.text};
+        border: 1px solid {colors.border};
+        border-radius: 10px;
+        padding: 6px;
     }}
     QMenu::item {{
-        background: transparent; color: {colors.text};
-        border-radius: 6px; padding: 7px 26px 7px 10px;
+        background: transparent;
+        color: {colors.text};
+        border-radius: 6px;
+        padding: 7px 26px 7px 10px;
     }}
-    QMenu::item:selected {{ background: {colors.selected}; color: {colors.text}; }}
+    QMenu::item:selected {{
+        background: {colors.selected};
+        color: {colors.text};
+    }}
     QMenu::item:disabled {{ color: {colors.muted}; }}
-    QMenu::separator {{ background: {colors.border}; height: 1px; margin: 5px 8px; }}
+    QMenu::separator {{
+        background: {colors.border};
+        height: 1px;
+        margin: 5px 8px;
+    }}
     QTabWidget::pane {{ border: 0; background: transparent; top: -1px; }}
     QTabBar {{ qproperty-drawBase: 0; }}
     QTabBar::tab {{
-        background: transparent; color: {colors.muted}; border: 0;
-        border-bottom: 2px solid transparent; padding: 9px 14px;
-        margin-right: 2px; font-weight: 600;
+        background: transparent;
+        color: {colors.muted};
+        border: 0;
+        border-bottom: 2px solid transparent;
+        padding: 8px 14px;
+        margin-right: 4px;
+        font-weight: 600;
     }}
-    QTabBar::tab:hover {{ color: {colors.text}; background: {colors.hover}; }}
-    QTabBar::tab:selected {{ color: {colors.text}; border-bottom-color: {colors.violet}; }}
+    QTabBar::tab:hover {{
+        color: {colors.text};
+        background: {colors.hover};
+        border-top-left-radius: 7px;
+        border-top-right-radius: 7px;
+    }}
+    QTabBar::tab:selected {{
+        color: {colors.text};
+        border-bottom-color: {colors.primary};
+    }}
     QPushButton#disclosure {{ text-align: left; background: transparent; }}
     QPushButton#disclosure:checked {{ background: {colors.selected}; }}
     QListWidget#sectionMenu {{ background: transparent; border: 0; }}
-    QProgressBar {{ border: 1px solid {colors.border}; border-radius: 6px;
-        background: {colors.surface_alt}; min-height: 18px; text-align: center; }}
-    QProgressBar::chunk {{ background: {colors.primary}; border-radius: 5px; }}
+    QProgressBar {{
+        border: 1px solid {colors.border};
+        border-radius: 7px;
+        background: {colors.surface_alt};
+        min-height: 16px;
+        text-align: center;
+        font-size: 9pt;
+        font-weight: 600;
+    }}
+    QProgressBar::chunk {{
+        background: {colors.primary};
+        border-radius: 6px;
+    }}
     QMessageBox {{ background: {colors.surface}; }}
     QFrame#saveBanner {{
-        background: {_mix(colors.window, colors.success, 0.10)};
-        border: 1px solid {_mix(colors.window, colors.success, 0.45)};
+        background: {_mix(colors.surface, colors.success, 0.12)};
+        border: 1px solid {_mix(colors.surface, colors.success, 0.48)};
         border-radius: 10px;
     }}
     QLabel#saveBannerMark {{
         color: {colors.success};
-        background: {_mix(colors.window, colors.success, 0.18)};
-        border: 1px solid {_mix(colors.window, colors.success, 0.42)};
+        background: {_mix(colors.surface, colors.success, 0.20)};
+        border: 1px solid {_mix(colors.surface, colors.success, 0.45)};
         border-radius: 13px;
         font-size: 11pt;
         font-weight: 700;
     }}
     QLabel#saveBannerText {{ color: {colors.text}; font-weight: 600; }}
     QLabel#keyChip {{
-        color: {colors.violet}; background: {colors.chip_bg};
-        border: 1px solid {_mix(colors.window, colors.violet, 0.55)};
-        border-radius: 9px; padding: 1px 10px; font-weight: 700;
+        color: {colors.violet};
+        background: {colors.chip_bg};
+        border: 1px solid {_mix(colors.surface, colors.violet, 0.45)};
+        border-radius: 9px;
+        padding: 2px 10px;
+        font-weight: 700;
     }}
     """
+
 
 def qt_palette(colors: Palette) -> QPalette:
     result = QPalette()
@@ -400,5 +704,10 @@ class ThemeManager:
             import trayicon
             trayicon.set_theme(colors)
         except ImportError:
+            pass
+        try:
+            import selection_bar
+            selection_bar.set_theme(colors)
+        except (ImportError, AttributeError):
             pass
         return cls.resolved_mode

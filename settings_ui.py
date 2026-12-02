@@ -9,7 +9,9 @@ import threading
 from PyQt6.QtCore import (QEasingCurve, QLibraryInfo, QPoint, QPropertyAnimation, QSignalBlocker,
                           QRect, QSize, Qt, QTimer, QEvent, QTranslator, QUrl, pyqtSignal)
 from PyQt6.QtGui import (QColor, QDesktopServices, QFont, QFontMetrics,
-                         QGuiApplication, QKeySequence, QShortcut, QPainter)
+                         QGuiApplication, QIcon, QKeySequence, QPixmap,
+                         QShortcut, QPainter)
+from PyQt6.QtSvg import QSvgRenderer
 from PyQt6 import sip
 from PyQt6.QtWidgets import (
     QAbstractItemView, QAbstractScrollArea, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
@@ -74,6 +76,65 @@ REASONING_LEVELS = [
 ]
 AUDIO_FILTER = ("*.mp3 *.wav *.m4a *.ogg *.opus *.flac *.aac *.wma "
                 "*.mp4 *.mkv *.webm *.mov *.avi")
+
+
+
+def _nav_icon(page_id, color=None):
+    """Crisp vector stroke icon for the left navigation rail."""
+    if color is None:
+        color = theme.palette().text
+    paths = {
+        "dictation": (
+            '<rect x="9" y="3" width="6" height="11" rx="3"/>'
+            '<path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/>'
+            '<path d="M12 18v3M8.5 21h7"/>'
+        ),
+        "meeting": (
+            '<circle cx="9" cy="8.5" r="3"/>'
+            '<path d="M3.5 19a5.5 5.5 0 0 1 11 0"/>'
+            '<circle cx="16.5" cy="9.5" r="2.3"/>'
+            '<path d="M15.5 14.2a4.3 4.3 0 0 1 5 4.8"/>'
+        ),
+        "audio_file": (
+            '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/>'
+            '<path d="M14 3v5h5"/>'
+            '<path d="M9 14v2M12 12v6M15 13.5v3"/>'
+        ),
+        "speak": (
+            '<polygon points="4 10 8.5 10 13 6 13 18 8.5 14 4 14"/>'
+            '<path d="M16.5 9a4.2 4.2 0 0 1 0 6"/>'
+            '<path d="M19 6.5a7.8 7.8 0 0 1 0 11"/>'
+        ),
+        "screenshot": (
+            '<path d="M4 9V6a2 2 0 0 1 2-2h3"/>'
+            '<path d="M15 4h3a2 2 0 0 1 2 2v3"/>'
+            '<path d="M20 15v3a2 2 0 0 1-2 2h-3"/>'
+            '<path d="M9 20H6a2 2 0 0 1-2-2v-3"/>'
+            '<circle cx="12" cy="12" r="2.6"/>'
+        ),
+        "settings": (
+            '<line x1="4" y1="7" x2="20" y2="7"/>'
+            '<circle cx="9" cy="7" r="2"/>'
+            '<line x1="4" y1="12" x2="20" y2="12"/>'
+            '<circle cx="15" cy="12" r="2"/>'
+            '<line x1="4" y1="17" x2="20" y2="17"/>'
+            '<circle cx="10" cy="17" r="2"/>'
+        ),
+    }
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" '
+        f'viewBox="0 0 24 24" fill="none" stroke="{color}" '
+        f'stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">'
+        f'{paths.get(page_id, "")}</svg>'
+    )
+    pixmap = QPixmap(40, 40)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    renderer = QSvgRenderer(svg.encode("utf-8"))
+    painter = QPainter(pixmap)
+    renderer.render(painter)
+    painter.end()
+    pixmap.setDevicePixelRatio(2)
+    return QIcon(pixmap)
 
 
 def _box_button_texts(box):
@@ -969,7 +1030,7 @@ class HotkeyEdit(QWidget):
         self._clear_hint()
         self.line.clear()
         self.line.setPlaceholderText(t("Press the keys now…"))
-        self.line.setStyleSheet("border: 1px solid #9475EC;")
+        self.line.setStyleSheet(f"border: 2px solid {theme.palette().violet};")
         self.capture_started.emit()
 
     def _stop_listen(self):
@@ -1211,13 +1272,19 @@ class SettingsWindow(QDialog):
         identity.addWidget(name)
         header_layout.addLayout(identity)
         header_layout.addStretch()
-        header_layout.addWidget(QLabel(t("Language")))
+        lang_label = QLabel(t("Language"))
+        lang_label.setObjectName("muted")
+        header_layout.addWidget(lang_label)
         self.header_lang = QPushButton()
+        self.header_lang.setObjectName("headerButton")
         self.header_lang.setMinimumWidth(96)
         self.header_lang.clicked.connect(self._toggle_lang)
         header_layout.addWidget(self.header_lang)
-        header_layout.addWidget(QLabel(t("Theme")))
+        theme_label = QLabel(t("Theme"))
+        theme_label.setObjectName("muted")
+        header_layout.addWidget(theme_label)
         self.header_theme = QPushButton()
+        self.header_theme.setObjectName("headerButton")
         self.header_theme.setMinimumWidth(96)
         self.header_theme.clicked.connect(self._cycle_theme)
         # The application tab never had its own theme control; the alias stays
@@ -1238,12 +1305,12 @@ class SettingsWindow(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save)
         save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
         save_button.setText(t("Save"))
-        save_button.setObjectName("primaryButton")
+        save_button.setObjectName("saveButton")
         buttons.accepted.connect(self._save)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 14, 18, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(12)
         layout.addWidget(header)
         layout.addWidget(rule)
         layout.addWidget(content, 1)
@@ -1325,14 +1392,10 @@ class SettingsWindow(QDialog):
 
     def _build_navigation(self):
         self._shared_ai_labels = []
-        style = self.style()
+        icon_color = theme.palette().text
         icons = {
-            "dictation": style.standardIcon(QStyle.StandardPixmap.SP_MediaVolume),
-            "meeting": style.standardIcon(QStyle.StandardPixmap.SP_MediaPlay),
-            "audio_file": style.standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton),
-            "speak": style.standardIcon(QStyle.StandardPixmap.SP_ArrowForward),
-            "screenshot": style.standardIcon(QStyle.StandardPixmap.SP_DesktopIcon),
-            "settings": style.standardIcon(QStyle.StandardPixmap.SP_ComputerIcon),
+            page_id: _nav_icon(page_id, icon_color)
+            for page_id, _title, _description in self.TOOL_PAGES
         }
         builders = {
             "dictation": (self._dictation_tab, True),
@@ -1447,12 +1510,13 @@ class SettingsWindow(QDialog):
         panel = QWidget()
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
         button = QPushButton(t("Start recording"))
         button.setObjectName("primaryButton")
         cancel = QPushButton(t("Cancel recording"))
         cancel.hide()
         status = QLabel(t("Ready"))
-        status.setObjectName("muted")
+        status.setObjectName("recordStatus")
         status.setWordWrap(True)
         button.clicked.connect(lambda: self._request_recording(kind))
         cancel.clicked.connect(lambda: self.cancel_requested.emit(kind))
@@ -1964,8 +2028,9 @@ class SettingsWindow(QDialog):
             self.cleanup_all.setChecked(all(states))
         names = (t("Dictation"), t("Meeting"), t("Audio file"))
         chips = []
+        colors = theme.palette()
         for name, on in zip(names, states):
-            color = "#22c55e" if on else "#6b7280"
+            color = colors.success if on else colors.muted
             label = name if on else f"<s>{name}</s>"
             chips.append(f"<span style='color:{color}'>●</span> {label}")
         self.cleanup_scope.setText(" &nbsp;&nbsp; ".join(chips))
@@ -2117,6 +2182,17 @@ class SettingsWindow(QDialog):
             mode = "dark"
         self.header_theme.setText(t(self.THEME_LABELS[mode]))
 
+    def _refresh_nav_icons(self):
+        if not hasattr(self, "nav"):
+            return
+        icon_color = theme.palette().text
+        for row in range(self.nav.count()):
+            item = self.nav.item(row)
+            page_id = item.data(Qt.ItemDataRole.UserRole)
+            icon = _nav_icon(page_id, icon_color)
+            self._rail_icons[page_id] = icon
+            item.setIcon(icon)
+
     def _toggle_lang(self):
         """Header language button: pick one of 13 languages from the menu, apply at once."""
         from PyQt6.QtWidgets import QMenu
@@ -2159,6 +2235,7 @@ class SettingsWindow(QDialog):
         self.conf["theme_mode"] = mode
         self._refresh_header_theme()
         theme.ThemeManager.apply(mode, QGuiApplication.instance())
+        self._refresh_nav_icons()
         try:
             self.conf.save()
         except OSError:
@@ -2248,6 +2325,7 @@ class SettingsWindow(QDialog):
             t("Whisper answers silence with things like “Thanks for watching”.")
         )
         advanced = QGroupBox(t("Advanced"))
+        advanced.setObjectName("nestedCard")
         advanced_layout = QVBoxLayout(advanced)
         advanced_form = QFormLayout()
         advanced_form.setContentsMargins(0, 0, 0, 0)
@@ -2491,10 +2569,11 @@ class SettingsWindow(QDialog):
         for value, caption in ((self.gemini_today_value, t("Used today")),
                                (self.gemini_total_value, t("All time"))):
             frame = QGroupBox()
+            frame.setObjectName("statCard")
             frame_layout = QVBoxLayout(frame)
-            frame_layout.setSpacing(0)
-            frame_layout.setContentsMargins(10, 6, 10, 6)
-            value.setStyleSheet("font-size: 20px; font-weight: bold;")
+            frame_layout.setSpacing(2)
+            frame_layout.setContentsMargins(12, 8, 12, 8)
+            value.setObjectName("statValue")
             caption_label = QLabel(caption)
             caption_label.setObjectName("muted")
             frame_layout.addWidget(value)
@@ -3191,7 +3270,7 @@ class SettingsWindow(QDialog):
         add = QPushButton(t("Add files…"))
         add.clicked.connect(self._add_speak_files)
         convert = QPushButton(t("Convert all to audio"))
-        convert.setObjectName("primaryButton")
+        convert.setObjectName("accentButton")
         convert.clicked.connect(self._convert_speak_files)
         clear = QPushButton(t("Clear list"))
         clear.clicked.connect(self.speak_files.clear)
@@ -3719,16 +3798,12 @@ class SettingsWindow(QDialog):
         self.break_enabled.setChecked(bool(conf.get("break_enabled", False)))
         self.selection_bar_enabled.setChecked(
             bool(conf.get("selection_bar_enabled", False)))
-        self.break_work.setValue(break_reminder.clamp_minutes(
-            conf.get("break_work_minutes", 25),
-            break_reminder.MIN_WORK_MINUTES, break_reminder.MAX_WORK_MINUTES, 25))
-        self.break_break.setValue(break_reminder.clamp_minutes(
-            conf.get("break_break_minutes", 5),
-            break_reminder.MIN_BREAK_MINUTES, break_reminder.MAX_BREAK_MINUTES, 5))
-        corner = conf.get("break_corner") or "bottom-right"
-        if corner not in break_reminder.VALID_CORNERS:
-            corner = "bottom-right"
-        self._select_data(self.break_corner, corner)
+        self.break_work.setValue(break_reminder.normalize_work_minutes(
+            conf.get("break_work_minutes", 25)))
+        self.break_break.setValue(break_reminder.normalize_break_minutes(
+            conf.get("break_break_minutes", 5)))
+        self._select_data(self.break_corner, break_reminder.normalize_corner(
+            conf.get("break_corner") or "bottom-right"))
 
         self._refresh_shortcut_status()
         self._refresh_meeting_shortcut_status()
@@ -4197,14 +4272,16 @@ class SettingsWindow(QDialog):
     def _gemini_key_card(self, index, key, label, stamp, today, total):
         """One framed card for a key: status, masked value, use, actions."""
         card = QGroupBox()
+        card.setObjectName("keyCard")
         body = QVBoxLayout(card)
-        body.setSpacing(2)
-        body.setContentsMargins(9, 6, 9, 6)
+        body.setSpacing(4)
+        body.setContentsMargins(12, 8, 12, 8)
         header = QHBoxLayout()
         header.setSpacing(8)
         dot = QLabel("●")
+        colors = theme.palette()
         dot.setStyleSheet(
-            "color: #22c55e;" if stamp else "color: #6b7280;")
+            f"color: {colors.success};" if stamp else f"color: {colors.muted};")
         title = QLabel(label or f"API {index + 1}")
         title.setObjectName("keyChip")
         masked = QLabel(self._masked_key(key))

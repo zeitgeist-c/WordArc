@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import (QColorDialog, QDialog, QDialogButtonBox,
                              QFontComboBox, QHBoxLayout, QLabel, QLineEdit,
                              QPushButton, QSpinBox, QToolButton, QVBoxLayout)
 
+import theme
 from i18n import t
 
 TOOLS = ("select", "pen", "line", "arrow", "rect", "ellipse", "highlight",
@@ -212,10 +213,12 @@ class AnnotationModel:
             # shape was being drawn (KeyError: 'rect' in the 0.8.4 logs).
             rect = item.get("rect") or QRect(item["start"],
                                              item["end"]).normalized()
-            painter.setPen(QPen(color, width))
+            painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine,
+                                Qt.PenCapStyle.RoundCap,
+                                Qt.PenJoinStyle.RoundJoin))
             if item.get("fill"):
                 fill = QColor(color)
-                fill.setAlpha(90)
+                fill.setAlpha(84)
                 painter.setBrush(fill)
             else:
                 painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -228,9 +231,9 @@ class AnnotationModel:
             # applied when the item is committed and rendered.
             rect = item.get("rect") or QRect(item["start"],
                                              item["end"]).normalized()
-            pen = QPen(QColor(255, 255, 255, 200), 1, Qt.PenStyle.DashLine)
+            pen = QPen(QColor(255, 255, 255, 210), 1.2, Qt.PenStyle.DashLine)
             painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setBrush(QColor(109, 74, 255, 26))
             painter.drawRect(rect)
         elif kind == "line":
             painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine,
@@ -267,12 +270,17 @@ class AnnotationModel:
         elif kind == "step":
             center = item["pos"]
             radius = int(item.get("radius", STEP_RADIUS))
+            # Soft shadow + crisp white ring so numbered steps stay legible on any background.
             painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 58))
+            painter.drawEllipse(QPoint(center.x(), center.y() + 2),
+                                radius + 1, radius + 1)
             painter.setBrush(color)
+            painter.setPen(QPen(QColor(255, 255, 255, 235), max(1.5, radius / 9.0)))
             painter.drawEllipse(center, radius, radius)
             painter.setPen(QPen(QColor("white"), max(1, radius // 8)))
             font = QFont()
-            font.setPixelSize(int(radius * 1.2))
+            font.setPixelSize(int(radius * 1.15))
             font.setBold(True)
             painter.setFont(font)
             painter.drawText(QRect(center.x() - radius, center.y() - radius,
@@ -281,11 +289,20 @@ class AnnotationModel:
                              str(item.get("number", 1)))
 
     @classmethod
-    def draw_selection(cls, painter, item, color="#9475EC"):
+    def draw_selection(cls, painter, item, color="#9D84FF"):
         painter.save()
-        painter.setPen(QPen(QColor(color), 1, Qt.PenStyle.DashLine))
+        box = cls.item_rect(item).adjusted(-4, -4, 4, 4)
+        accent = QColor(color)
+        painter.setPen(QPen(accent, 1.5, Qt.PenStyle.DashLine))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRect(cls.item_rect(item).adjusted(-3, -3, 3, 3))
+        painter.drawRect(box)
+        painter.setPen(QPen(QColor("#FFFFFF"), 1.0))
+        painter.setBrush(accent)
+        handle = 3
+        for corner in (box.topLeft(), box.topRight(),
+                       box.bottomLeft(), box.bottomRight()):
+            painter.drawRect(QRect(corner.x() - handle, corner.y() - handle,
+                                   handle * 2, handle * 2))
         painter.restore()
 
     # ---- rendering -------------------------------------------------------
@@ -351,11 +368,40 @@ class TextDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(t("Edit text") if text else t("Add text"))
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        self.setMinimumWidth(420)
+        colors = theme.palette()
+        self.setStyleSheet(f"""
+            TextDialog {{
+                background: {colors.window};
+            }}
+            QToolButton {{
+                background: {colors.surface_alt};
+                border: 1px solid {colors.border};
+                border-radius: 7px;
+                color: {colors.text};
+                min-width: 30px;
+                min-height: 30px;
+            }}
+            QToolButton:hover {{
+                background: {colors.hover};
+                border-color: {colors.violet};
+            }}
+            QToolButton:checked {{
+                background: {colors.selected};
+                border-color: {colors.primary};
+                color: {colors.text};
+            }}
+        """)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel(t("Text")))
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+        caption = QLabel(t("Text"))
+        caption.setObjectName("muted")
+        layout.addWidget(caption)
         self.edit = QLineEdit(text)
         layout.addWidget(self.edit)
         row = QHBoxLayout()
+        row.setSpacing(6)
         self.font_box = QFontComboBox()
         if font is not None:
             self.font_box.setCurrentFont(font)
@@ -368,6 +414,7 @@ class TextDialog(QDialog):
         self.bold = QToolButton()
         self.bold.setText("B")
         self.bold.setCheckable(True)
+        self.bold.setFixedSize(30, 30)
         self.bold.setToolTip(t("Bold"))
         bold_font = self.bold.font()
         bold_font.setBold(True)
@@ -377,6 +424,7 @@ class TextDialog(QDialog):
         self.italic = QToolButton()
         self.italic.setText("I")
         self.italic.setCheckable(True)
+        self.italic.setFixedSize(30, 30)
         self.italic.setToolTip(t("Italic"))
         italic_font = self.italic.font()
         italic_font.setItalic(True)
@@ -386,6 +434,7 @@ class TextDialog(QDialog):
         self.underline = QToolButton()
         self.underline.setText("U")
         self.underline.setCheckable(True)
+        self.underline.setFixedSize(30, 30)
         self.underline.setToolTip(t("Underline"))
         underline_font = self.underline.font()
         underline_font.setUnderline(True)
@@ -397,19 +446,35 @@ class TextDialog(QDialog):
             else QColor(DEFAULT_COLOR)
         self.color_button = QPushButton(t("Color"))
         self.color_button.clicked.connect(self._choose_color)
+        self._sync_color_button()
         row.addWidget(self.color_button)
         layout.addLayout(row)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
+        ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_button is not None:
+            ok_button.setObjectName("primaryButton")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.edit.setFocus()
 
+    def _sync_color_button(self):
+        colors = theme.palette()
+        self.color_button.setStyleSheet(
+            f"QPushButton {{ background: {colors.surface_alt};"
+            f" border: 1px solid {colors.border};"
+            f" border-left: 8px solid {self.color.name()};"
+            f" border-radius: 8px; padding: 6px 12px; }}"
+            f"QPushButton:hover {{ border-color: {colors.violet};"
+            f" border-left: 8px solid {self.color.name()}; }}"
+        )
+
     def _choose_color(self):
         color = QColorDialog.getColor(self.color, self, t("Color"))
         if color.isValid():
             self.color = color
+            self._sync_color_button()
 
     def values(self):
         font = QFont(self.font_box.currentFont())

@@ -8,30 +8,30 @@ from PyQt6.QtGui import (QBrush, QColor, QCursor, QFont, QFontMetrics,
 from PyQt6.QtWidgets import QWidget, QApplication
 
 BARS = 22
-HEIGHT = 56
-MIN_WIDTH = 210
+HEIGHT = 50
+MIN_WIDTH = 216
 MAX_WIDTH = 460
 MARGIN = 28
 GAP = 10        # between two indicators sharing a corner
 
-BG = QColor(22, 24, 29, 238)
-BORDER = QColor(255, 255, 255, 28)
-TEXT = QColor(235, 237, 242)
-MUTED = QColor(150, 156, 168)
-REC = QColor(240, 78, 82)
-BUSY = QColor(120, 170, 255)
-OK = QColor(80, 205, 140)
-ERR = QColor(240, 100, 90)
-WARN = QColor(240, 180, 80)
-THEM = QColor(110, 190, 255)   # the other side of a meeting
+BG = QColor(24, 26, 34, 240)
+BORDER = QColor(255, 255, 255, 30)
+TEXT = QColor(242, 244, 248)
+MUTED = QColor(142, 149, 168)
+REC = QColor(244, 78, 92)
+BUSY = QColor(86, 204, 242)
+OK = QColor(61, 214, 140)
+ERR = QColor(255, 107, 122)
+WARN = QColor(245, 184, 75)
+THEM = QColor(86, 204, 242)    # the other side of a meeting
 
-ASK = QColor(150, 140, 255)    # recording a command rather than a dictation
+ASK = QColor(157, 132, 255)    # recording a command rather than a dictation
 
 STATE_COLORS = {"recording": REC, "asking": ASK, "meeting": REC, "busy": BUSY,
                 "done": OK, "warning": WARN, "error": ERR}
 LIVE = ("recording", "asking", "meeting")
 
-# How the live level meter is drawn. Three shapes, one setting: the user picks
+# How the live level meter is drawn. Four shapes, one setting: the user picks
 # the look in Settings and every overlay follows, because they all read the
 # same module value.
 METER_BARS = "bars"          # the original: thin bars growing from the centre
@@ -88,7 +88,7 @@ def _draw_meter_into(painter, rect, levels, accent, style=None):
         path.lineTo(points[-1].x(), floor)
         path.closeSubpath()
         fill = QLinearGradient(0, ceiling, 0, floor)
-        for stop, alpha in ((0.0, 0.98), (0.55, 0.42), (1.0, 0.04)):
+        for stop, alpha in ((0.0, 0.92), (0.55, 0.38), (1.0, 0.04)):
             colour = QColor(accent)
             colour.setAlphaF(alpha)
             fill.setColorAt(stop, colour)
@@ -100,7 +100,7 @@ def _draw_meter_into(painter, rect, levels, accent, style=None):
             prev, cur = points[i - 1], points[i]
             mid_x = (prev.x() + cur.x()) / 2
             crest.cubicTo(mid_x, prev.y(), mid_x, cur.y(), cur.x(), cur.y())
-        line = QColor(accent).lighter(150)
+        line = QColor(accent).lighter(145)
         pen = QPen(line, 1.6)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -111,20 +111,20 @@ def _draw_meter_into(painter, rect, levels, accent, style=None):
     if style == METER_SPECTRUM:
         # Fewer, spaced bars: a spectrum analyser reads as separate lines, and
         # spaced bars cannot merge into the solid body the wave draws.
-        bar_w = max(1.8, 2.6)
+        bar_w = max(2.0, 2.6)
         count_bars = max(8, min(20, int(span / 14)))
         step = (span - bar_w) / max(1, count_bars - 1)
         rail = QColor(MUTED)
-        rail.setAlphaF(0.50)
+        rail.setAlphaF(0.36)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(rail)
         painter.drawRect(QRectF(left, mid - 0.5, span, 1.0))
         for i in range(count_bars):
             level = levels[int(i * (count - 1) / (count_bars - 1))]
             shaped = min(1.0, level ** 0.6)
-            half = 1.2 + shaped * (height * 0.44)
+            half = 1.4 + shaped * (height * 0.44)
             colour = QColor(accent)
-            colour.setAlphaF(0.28 + 0.72 * shaped)
+            colour.setAlphaF(0.32 + 0.68 * shaped)
             painter.setBrush(colour)
             painter.drawRoundedRect(
                 QRectF(left + i * step, mid - half, bar_w, half * 2),
@@ -141,17 +141,17 @@ def _draw_meter_into(painter, rect, levels, accent, style=None):
             x = left + i * step
             y = mid - h / 2
             gradient = QLinearGradient(0, y, 0, y + h)
-            head = QColor(accent).lighter(160)
-            head.setAlphaF(min(1.0, 0.55 + 0.45 * shaped))
+            head = QColor(accent).lighter(155)
+            head.setAlphaF(min(1.0, 0.58 + 0.42 * shaped))
             tail = QColor(accent)
-            tail.setAlphaF(0.22 + 0.60 * shaped)
+            tail.setAlphaF(0.24 + 0.60 * shaped)
             gradient.setColorAt(0.0, head)
             gradient.setColorAt(1.0, tail)
             painter.setBrush(QBrush(gradient))
             painter.drawRoundedRect(QRectF(x, y, bar_w, h), bar_w / 2, bar_w / 2)
         return
     # Bars: a dense comb of hair-thin picks.
-    bar_w = max(1.0, span / (count * 3.4))
+    bar_w = max(1.2, span / (count * 3.4))
     bars = max(18, min(44, int(span / 5.2)))
     step = (span - bar_w) / max(1, bars - 1)
     for i in range(bars):
@@ -159,9 +159,10 @@ def _draw_meter_into(painter, rect, levels, accent, style=None):
         shaped = min(1.0, level ** 0.55)
         h = max(2.0, height * 0.06) + shaped * (height * 0.90)
         colour = QColor(accent if shaped > 0.04 else MUTED)
-        colour.setAlphaF(0.30 + 0.70 * min(1.0, shaped * 2.2))
+        colour.setAlphaF(0.32 + 0.68 * min(1.0, shaped * 2.2))
         painter.setBrush(colour)
-        painter.drawRect(QRectF(left + i * step, mid - h / 2, bar_w, h))
+        painter.drawRoundedRect(QRectF(left + i * step, mid - h / 2, bar_w, h),
+                                bar_w / 2, bar_w / 2)
 
 
 def set_meter(style):
@@ -197,7 +198,7 @@ class MeterPreview(QWidget):
     """
 
     WIDTH = 148
-    HEIGHT = 30
+    HEIGHT = 34
 
     def __init__(self, style, parent=None):
         super().__init__(parent)
@@ -230,9 +231,9 @@ class MeterPreview(QWidget):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        rect = QRectF(1.0, 1.0, self.width() - 2, self.height() - 2)
         path = QPainterPath()
-        path.addRoundedRect(rect, 8, 8)
+        path.addRoundedRect(rect, 9, 9)
         painter.fillPath(path, BG)
         if self._selected:
             painter.setPen(QPen(QColor(ASK), 2.0))
@@ -246,7 +247,7 @@ class MeterPreview(QWidget):
         saved = meter()
         set_meter(self.style)
         try:
-            _draw_meter_into(painter, self.rect().adjusted(8, 4, -8, -4),
+            _draw_meter_into(painter, self.rect().adjusted(10, 5, -10, -5),
                              levels, STATE_COLORS["recording"])
         finally:
             set_meter(saved)
@@ -254,16 +255,19 @@ class MeterPreview(QWidget):
 
 def set_theme(colors):
     """Apply the central WordArc palette to existing and future overlays."""
-    global BG, BORDER, TEXT, MUTED, BUSY, THEM, ASK, STATE_COLORS
+    global BG, BORDER, TEXT, MUTED, BUSY, THEM, ASK, OK, ERR, WARN, STATE_COLORS
     BG = QColor(colors.surface)
     BG.setAlpha(242 if colors.mode == "dark" else 248)
     BORDER = QColor(colors.border)
-    BORDER.setAlpha(210)
+    BORDER.setAlpha(220)
     TEXT = QColor(colors.text)
     MUTED = QColor(colors.muted)
     BUSY = QColor(colors.cyan)
     THEM = QColor(colors.cyan)
     ASK = QColor(colors.violet)
+    OK = QColor(colors.success)
+    ERR = QColor(colors.danger)
+    WARN = QColor(colors.warning)
     STATE_COLORS = {"recording": REC, "asking": ASK, "meeting": REC,
                     "busy": BUSY, "done": OK, "warning": WARN, "error": ERR}
 
@@ -441,10 +445,10 @@ class Overlay(QWidget):
     def _resize_to_content(self):
         if self.state in LIVE:
             # A meeting runs long enough to need an hours field.
-            width = MIN_WIDTH + (24 if self.state == "meeting" else 0)
+            width = MIN_WIDTH + (26 if self.state == "meeting" else 0)
         else:
             metrics = QFontMetrics(self._label_font())
-            extra = 76 + (18 if self._can_dismiss else 0)
+            extra = 80 + (18 if self._can_dismiss else 0)
             width = max(MIN_WIDTH,
                         min(MAX_WIDTH, metrics.horizontalAdvance(self.message) + extra))
         self.resize(width, HEIGHT)
@@ -479,7 +483,8 @@ class Overlay(QWidget):
 
     def _label_font(self):
         font = QFont(self.font())
-        font.setPointSizeF(10.5)
+        font.setPointSizeF(10.0)
+        font.setWeight(QFont.Weight.DemiBold)
         return font
 
     # ---- painting --------------------------------------------------
@@ -490,18 +495,37 @@ class Overlay(QWidget):
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        rect = QRectF(1.0, 1.0, self.width() - 2, self.height() - 2)
+        radius = rect.height() / 2.0
 
         path = QPainterPath()
-        path.addRoundedRect(rect, 15, 15)
+        path.addRoundedRect(rect, radius, radius)
         painter.fillPath(path, BG)
-        glow = QLinearGradient(rect.topLeft(), rect.topRight())
-        glow.setColorAt(0, ASK)
-        glow.setColorAt(1, THEM)
-        painter.setPen(QPen(QBrush(glow), 1.5))
-        painter.drawPath(path)
 
         accent = STATE_COLORS.get(self.state, MUTED)
+        if self.state in LIVE:
+            glow = QLinearGradient(rect.topLeft(), rect.topRight())
+            left_edge = QColor(accent)
+            left_edge.setAlpha(185)
+            right_edge = QColor(THEM if self.state == "meeting" else ASK)
+            right_edge.setAlpha(155)
+            glow.setColorAt(0.0, left_edge)
+            glow.setColorAt(1.0, right_edge)
+            painter.setPen(QPen(QBrush(glow), 1.4))
+        else:
+            edge = QColor(BORDER)
+            painter.setPen(QPen(edge, 1.2))
+        painter.drawPath(path)
+
+        # Subtle inner top sheen for depth on floating surface.
+        inner = rect.adjusted(1.2, 1.2, -1.2, -1.2)
+        inner_path = QPainterPath()
+        inner_path.addRoundedRect(inner, max(1.0, radius - 1.2), max(1.0, radius - 1.2))
+        sheen = QColor(255, 255, 255, 18 if BG.lightness() < 128 else 80)
+        painter.setPen(QPen(sheen, 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(inner_path)
+
         self._draw_indicator(painter, accent)
 
         if self.state in LIVE:
@@ -523,8 +547,8 @@ class Overlay(QWidget):
         if self.state == "meeting":
             self._draw_dual_meter(painter, meter())
             return
-        rect = QRectF(46.0, 5.0, max(20.0, self.width() - 46.0 - 58.0),
-                      self.height() - 10.0)
+        rect = QRectF(44.0, 7.0, max(20.0, self.width() - 44.0 - 60.0),
+                      self.height() - 14.0)
         _draw_meter_into(painter, rect, self.levels, accent, style=meter())
 
     def _draw_dual_meter(self, painter, style):
@@ -535,59 +559,80 @@ class Overlay(QWidget):
         two waves, a Capsules meeting two rows of capsules. The second channel
         keeps the cyan accent that already marks it.
         """
-        span = max(20.0, self.width() - 46.0 - 74.0)
-        half = (self.height() - 6.0) / 2
-        _draw_meter_into(painter, QRectF(46.0, 2.0, span, half),
+        span = max(20.0, self.width() - 44.0 - 76.0)
+        half = (self.height() - 10.0) / 2
+        _draw_meter_into(painter, QRectF(44.0, 4.0, span, half),
                          self.levels, REC, style=style)
-        _draw_meter_into(painter, QRectF(46.0, 4.0 + half, span, half),
+        _draw_meter_into(painter, QRectF(44.0, 6.0 + half, span, half),
                          self.levels2, THEM, style=style)
 
     def _draw_indicator(self, painter, accent):
-        cx, cy = 26.0, self.height() / 2
+        cx, cy = 25.0, self.height() / 2
         painter.setPen(Qt.PenStyle.NoPen)
         if self.state in LIVE:
-            pulse = 0.62 + 0.38 * (0.5 + 0.5 * math.sin(self._phase * 1.6))
-            glow = QColor(accent)
-            glow.setAlphaF(0.22 * pulse)
-            painter.setBrush(glow)
-            painter.drawEllipse(QPointF(cx, cy), 13 * pulse, 13 * pulse)
+            pulse = 0.64 + 0.36 * (0.5 + 0.5 * math.sin(self._phase * 1.6))
+            outer = QColor(accent)
+            outer.setAlphaF(0.18 * pulse)
+            painter.setBrush(outer)
+            painter.drawEllipse(QPointF(cx, cy), 12.5 * pulse, 12.5 * pulse)
+            inner = QColor(accent)
+            inner.setAlphaF(0.32 * pulse)
+            painter.setBrush(inner)
+            painter.drawEllipse(QPointF(cx, cy), 8.2 * pulse, 8.2 * pulse)
             painter.setBrush(accent)
-            painter.drawEllipse(QPointF(cx, cy), 5.5, 5.5)
+            painter.drawEllipse(QPointF(cx, cy), 4.8, 4.8)
         elif self.state == "busy":
             painter.setBrush(Qt.BrushStyle.NoBrush)
+            track = QColor(accent)
+            track.setAlphaF(0.22)
+            painter.setPen(QPen(track, 2.2))
+            painter.drawEllipse(QRectF(cx - 7.5, cy - 7.5, 15, 15))
             pen = QPen(QColor(accent), 2.4)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
-            span = 100 * 16
+            span = 105 * 16
             start = int(-self._phase * 320) % (360 * 16)
-            painter.drawArc(QRectF(cx - 8, cy - 8, 16, 16), start, span)
+            painter.drawArc(QRectF(cx - 7.5, cy - 7.5, 15, 15), start, span)
         elif self.state == "done":
-            pen = QPen(accent, 2.4)
+            badge = QColor(accent)
+            badge.setAlphaF(0.18)
+            painter.setBrush(badge)
+            painter.drawEllipse(QPointF(cx, cy), 11, 11)
+            pen = QPen(accent, 2.2)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
             painter.drawPolyline(
-                QPointF(cx - 7, cy), QPointF(cx - 2, cy + 5.5), QPointF(cx + 7.5, cy - 6)
+                QPointF(cx - 5.5, cy + 0.2), QPointF(cx - 1.5, cy + 4.2), QPointF(cx + 5.8, cy - 4.5)
             )
         elif self.state == "warning":
-            pen = QPen(accent, 2.6)
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            painter.setPen(pen)
-            painter.drawLine(QPointF(cx, cy - 7), QPointF(cx, cy + 1.5))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(accent)
-            painter.drawEllipse(QPointF(cx, cy + 6), 1.5, 1.5)
-        else:  # error
+            badge = QColor(accent)
+            badge.setAlphaF(0.18)
+            painter.setBrush(badge)
+            painter.drawEllipse(QPointF(cx, cy), 11, 11)
             pen = QPen(accent, 2.4)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
-            painter.drawLine(QPointF(cx - 6, cy - 6), QPointF(cx + 6, cy + 6))
-            painter.drawLine(QPointF(cx + 6, cy - 6), QPointF(cx - 6, cy + 6))
+            painter.drawLine(QPointF(cx, cy - 5.5), QPointF(cx, cy + 1.2))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(accent)
+            painter.drawEllipse(QPointF(cx, cy + 5.2), 1.4, 1.4)
+        else:  # error
+            badge = QColor(accent)
+            badge.setAlphaF(0.18)
+            painter.setBrush(badge)
+            painter.drawEllipse(QPointF(cx, cy), 11, 11)
+            pen = QPen(accent, 2.2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(cx - 4.8, cy - 4.8), QPointF(cx + 4.8, cy + 4.8))
+            painter.drawLine(QPointF(cx + 4.8, cy - 4.8), QPointF(cx - 4.8, cy + 4.8))
 
     def _draw_time(self, painter):
         font = QFont(self.font())
-        font.setPointSizeF(10.0)
-        font.setFamilies(["monospace"])
+        font.setPointSizeF(9.5)
+        font.setWeight(QFont.Weight.Medium)
+        font.setFamilies(["Cascadia Mono", "Consolas", "monospace"])
         painter.setFont(font)
         painter.setPen(MUTED)
         mins, secs = divmod(int(self.seconds), 60)
@@ -595,7 +640,7 @@ class Overlay(QWidget):
         text = f"{hours}:{mins:02d}:{secs:02d}" if hours else f"{mins}:{secs:02d}"
         width = 62 if hours else 44
         painter.drawText(
-            QRectF(self.width() - width - 12, 0, width, self.height()),
+            QRectF(self.width() - width - 16, 0, width, self.height()),
             int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
             text,
         )
@@ -607,19 +652,19 @@ class Overlay(QWidget):
     def _draw_dismiss(self, painter):
         """A faint cross on the right: without it there is nothing to say the
         box can be clicked away, and a feature nobody can see is not one."""
-        cx, cy = self.width() - 18.0, self.height() / 2
+        cx, cy = self.width() - 20.0, self.height() / 2
         pen = QPen(QColor(MUTED), 1.6)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawLine(QPointF(cx - 4, cy - 4), QPointF(cx + 4, cy + 4))
-        painter.drawLine(QPointF(cx + 4, cy - 4), QPointF(cx - 4, cy + 4))
+        painter.drawLine(QPointF(cx - 3.8, cy - 3.8), QPointF(cx + 3.8, cy + 3.8))
+        painter.drawLine(QPointF(cx + 3.8, cy - 3.8), QPointF(cx - 3.8, cy + 3.8))
 
     def _draw_message(self, painter):
         painter.setFont(self._label_font())
         painter.setPen({"error": ERR, "warning": WARN}.get(self.state, TEXT))
         # Leave the cross its corner rather than running the text under it.
-        box = QRectF(46, 0, self.width() - 60 - (18 if self._can_dismiss else 0),
+        box = QRectF(44, 0, self.width() - 62 - (18 if self._can_dismiss else 0),
                      self.height())
         metrics = QFontMetrics(self._label_font())
         text = metrics.elidedText(self.message, Qt.TextElideMode.ElideRight, int(box.width()))

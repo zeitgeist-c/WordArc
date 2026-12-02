@@ -79,6 +79,39 @@ def clamp_minutes(value, low, high, default):
     return minutes
 
 
+def normalize_work_minutes(value):
+    """Work minutes from raw config (old user data may hold junk)."""
+    return clamp_minutes(value, MIN_WORK_MINUTES, MAX_WORK_MINUTES, 25)
+
+
+def normalize_break_minutes(value):
+    """Break minutes from raw config (old user data may hold junk)."""
+    return clamp_minutes(value, MIN_BREAK_MINUTES, MAX_BREAK_MINUTES, 5)
+
+
+def normalize_corner(value):
+    """A known panel corner; anything unknown falls back to bottom-right."""
+    return value if value in VALID_CORNERS else "bottom-right"
+
+
+def read_break_settings(conf):
+    """One canonical read of the break settings: enabled, seconds, corner.
+
+    Boot, tray toggle and settings save all go through here (via
+    ``BreakController.sync_from_conf``), and the settings form normalizes
+    through the same helpers, so an old or hand-edited config is
+    interpreted exactly the same way everywhere.
+    """
+    try:
+        get = conf.get
+    except AttributeError:
+        get = {}.get
+    enabled = bool(get("break_enabled", False))
+    work_s = normalize_work_minutes(get("break_work_minutes", 25)) * 60
+    break_s = normalize_break_minutes(get("break_break_minutes", 5)) * 60
+    return enabled, work_s, break_s, normalize_corner(get("break_corner", "bottom-right"))
+
+
 class BreakEngine:
     """Testable timing logic with no Qt dependency.
 
@@ -207,16 +240,20 @@ class BreakEngine:
                               BreakPhase.BREAK, BreakPhase.BREAK_DONE):
             return False
         now = self._clock() if now is None else now
-        self._paused_from = self.phase
-        self._paused_remaining = max(0.0, self._phase_remaining(now))
-        self._auto_paused = False
-        self.phase = BreakPhase.PAUSED
+        self._freeze(now, auto=False)
         return True
 
     def _phase_remaining(self, now):
         if self._paused_from == BreakPhase.BREAK_DONE:
             return self._done_until - now
         return self._deadline - now
+
+    def _freeze(self, now, auto):
+        """Shared freeze for manual pause and sleep/lock; only the flag differs."""
+        self._paused_from = self.phase
+        self._paused_remaining = max(0.0, self._phase_remaining(now))
+        self._auto_paused = auto
+        self.phase = BreakPhase.PAUSED
 
     def resume(self, now=None):
         if self.phase != BreakPhase.PAUSED:
@@ -239,10 +276,7 @@ class BreakEngine:
                               BreakPhase.BREAK, BreakPhase.BREAK_DONE):
             return False
         now = self._clock() if now is None else now
-        self._paused_from = self.phase
-        self._paused_remaining = max(0.0, self._phase_remaining(now))
-        self._auto_paused = True
-        self.phase = BreakPhase.PAUSED
+        self._freeze(now, auto=True)
         return True
 
     def on_resume(self, now=None):
@@ -377,11 +411,13 @@ class BreakPet(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.scale(self.width() / 80, self.height() / 80)
         colors = self._colors
-        ring = QRectF(5, 5, 70, 70)
-        painter.setPen(QPen(QColor(colors.border), 3))
+        ring = QRectF(5.5, 5.5, 69, 69)
+        track = QColor(colors.border)
+        track.setAlpha(180)
+        painter.setPen(QPen(track, 3.5))
         painter.drawEllipse(ring)
         if self._fraction:
-            pen = QPen(QColor(colors.violet), 3)
+            pen = QPen(QColor(colors.primary), 3.5)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             painter.setPen(pen)
             painter.drawArc(ring, 90 * 16, -round(360 * 16 * self._fraction))
@@ -416,7 +452,7 @@ class BreakWindow(QWidget):
     pause_requested = pyqtSignal(bool)
     end_requested = pyqtSignal()
 
-    WIDTH, HEIGHT = 318, 158
+    WIDTH, HEIGHT = 332, 168
 
     def __init__(self, conf=None, record_overlay=None, parent=None):
         super().__init__(None)
@@ -573,22 +609,30 @@ class BreakWindow(QWidget):
         self._border = QColor(colors.border)
         self._text = QColor(colors.text)
         self._muted = QColor(colors.muted)
-        start_text = "#211538" if colors.mode == "dark" else "#FFFFFF"
         sheet = (
             f"QLabel {{ color: {self._text.name()}; background: transparent; }}"
-            f"QLabel#muted {{ color: {self._muted.name()}; }}"
+            f"QLabel#muted {{ color: {self._muted.name()}; font-size: 9.5pt; }}"
             f"QPushButton {{ color: {self._text.name()}; }}"
-            f"QLabel#breakTitle {{ font-size: 10pt; font-weight: 700; }}"
-            f"QLabel#breakTime {{ font-family: 'Consolas'; font-size: 27pt; font-weight: 700; }}"
-            f"QPushButton#breakPause, QPushButton#breakEnd, QPushButton#breakSnooze {{"
+            f"QLabel#breakTitle {{ font-size: 10.5pt; font-weight: 700; }}"
+            f"QLabel#breakTime {{ font-family: 'Cascadia Mono', 'Consolas', monospace;"
+            f" font-size: 26pt; font-weight: 700; }}"
+            f"QPushButton#breakPause, QPushButton#breakSnooze {{"
             f" background: {colors.surface_alt}; border: 1px solid {colors.border};"
-            f" border-radius: 8px; min-height: 0px; padding: 3px 10px; }}"
-            f"QPushButton#breakEnd {{ padding: 0px; font-size: 15pt; }}"
-            f"QPushButton#breakPause:hover, QPushButton#breakEnd:hover, QPushButton#breakSnooze:hover {{"
+            f" border-radius: 8px; min-height: 0px; padding: 4px 10px; font-weight: 600; }}"
+            f"QPushButton#breakEnd {{"
+            f" background: transparent; border: 1px solid transparent; color: {colors.muted};"
+            f" border-radius: 13px; min-height: 0px; padding: 0px; font-size: 14pt; }}"
+            f"QPushButton#breakEnd:hover {{"
+            f" background: {colors.hover}; border-color: {colors.border}; color: {colors.text}; }}"
+            f"QPushButton#breakPause:hover, QPushButton#breakSnooze:hover {{"
             f" background: {colors.hover}; border-color: {colors.violet}; }}"
-            f"QPushButton#breakStart {{ color: {start_text}; background: {colors.violet};"
-            f" border: 0; border-radius: 8px; padding: 4px 10px; font-weight: 700; }}"
-            f"QPushButton#breakStart:hover {{ background: {colors.cyan}; }}"
+            f"QPushButton#breakStart {{ color: #FFFFFF; background: {colors.primary};"
+            f" border: 1px solid {colors.primary}; border-radius: 9px;"
+            f" padding: 6px 14px; font-weight: 700; }}"
+            f"QPushButton#breakStart:hover {{"
+            f" background: {colors.primary_hover}; border-color: {colors.primary_hover}; }}"
+            f"QPushButton#breakStart:pressed {{"
+            f" background: {colors.primary_pressed}; border-color: {colors.primary_pressed}; }}"
         )
         for pet in (self._pet, self._reminder_pet):
             pet._colors = colors
@@ -628,7 +672,7 @@ class BreakWindow(QWidget):
                       if self._conf is not None else "bottom-right")
         except Exception:
             corner = "bottom-right"
-        return corner if corner in VALID_CORNERS else "bottom-right"
+        return normalize_corner(corner)
 
     def _saved_pos(self):
         try:
@@ -661,8 +705,8 @@ class BreakWindow(QWidget):
         screen = app.primaryScreen() if app is not None else screens[0]
         area = screen.availableGeometry()
         left = "left" in self._corner()
-        width = self.width() or self.COUNTDOWN_W
-        height = self.height() or self.COUNTDOWN_H
+        width = self.width() or self.WIDTH
+        height = self.height() or self.HEIGHT
         x = area.left() + MARGIN if left else area.right() - width - MARGIN
         self.move(int(x), int(area.bottom() - height - MARGIN))
         self._reclamp()
@@ -745,7 +789,6 @@ class BreakWindow(QWidget):
         if self._drag_offset is not None:
             self._drag_offset = None
             self._save_pos()
-            self.dragged.emit()
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -765,11 +808,18 @@ class BreakWindow(QWidget):
         try:
             painter = QPainter(self)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            outer = QRectF(self.rect().adjusted(1, 1, -1, -1))
             path = QPainterPath()
-            path.addRoundedRect(QRectF(self.rect().adjusted(1, 1, -1, -1)), 14, 14)
+            path.addRoundedRect(outer, 16, 16)
             painter.fillPath(path, self._bg)
-            painter.setPen(self._border)
+            painter.setPen(QPen(self._border, 1.2))
             painter.drawPath(path)
+            inner = QPainterPath()
+            inner.addRoundedRect(outer.adjusted(1.2, 1.2, -1.2, -1.2), 14.8, 14.8)
+            sheen = QColor(255, 255, 255, 16 if self._bg.lightness() < 128 else 90)
+            painter.setPen(QPen(sheen, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(inner)
         except Exception:
             _log.exception("break window paint failed")
 
@@ -810,14 +860,7 @@ class BreakController(QObject):
         Calling it twice never creates a second timer, window or listener.
         """
         conf = self._conf
-        enabled = bool(conf.get("break_enabled", False))
-        work = clamp_minutes(conf.get("break_work_minutes", 25),
-                             MIN_WORK_MINUTES, MAX_WORK_MINUTES, 25) * 60
-        brk = clamp_minutes(conf.get("break_break_minutes", 5),
-                            MIN_BREAK_MINUTES, MAX_BREAK_MINUTES, 5) * 60
-        corner = conf.get("break_corner", "bottom-right")
-        if corner not in VALID_CORNERS:
-            corner = "bottom-right"
+        enabled, work, brk, corner = read_break_settings(conf)
         self.engine.apply_durations(work, brk)
         if self.engine.set_enabled(enabled):
             self._announce()
