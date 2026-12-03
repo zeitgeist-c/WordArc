@@ -557,6 +557,7 @@ DEFAULTS = {
     "update_last_check": "",        # last successful update check (ISO stamp)
 
     # --- meetings ---------------------------------------------------------
+    "meeting_stt_engine": "",       # "" follows dictation | cloud | local | live
     "meeting_mic_target": "",       # empty -> whatever dictation records with
     "meeting_system_target": "",    # empty -> the default sink's monitor
     "meeting_language": "",         # empty -> the dictation speech language

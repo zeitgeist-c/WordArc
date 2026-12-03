@@ -2914,8 +2914,9 @@ class SettingsWindow(QDialog):
             t("Keep the recording after the minutes are written")
         )
         self.meeting_keep_audio.setToolTip(t(
-            "A run that fails keeps its recording either way, so it can be tried "
-            "again from the Meeting tab. This is about the ones that worked."
+            "Every stopped recording is kept, so a meeting can be retried "
+            "with another engine from the Meeting tab. Only Cancel or Delete "
+            "removes it."
         ))
         body.addWidget(self.meeting_keep_audio)
         privacy = QLabel(t(
@@ -2937,6 +2938,17 @@ class SettingsWindow(QDialog):
         self.meeting_model.setEditable(True)
         self.meeting_model.addItems(MEETING_MODELS)
         body.addWidget(self._label_row("Model", self.meeting_model))
+        self.meeting_stt_engine = FitsOnScreenCombo()
+        self.meeting_stt_engine.addItem(t("Same as dictation"), "")
+        for label, value in localspeech.ENGINES:
+            self.meeting_stt_engine.addItem(t(label), value)
+        self.meeting_stt_engine.setToolTip(t(
+            "Which engine turns the recording into text. This is not the "
+            "minutes model above it. Same as dictation follows the dictation "
+            "choice; a dictation Live choice falls back to Batch and says so. "
+            "Local never uploads the audio: a local failure is reported, "
+            "the cloud is not used instead."))
+        body.addWidget(self._label_row("Transcription", self.meeting_stt_engine))
         self.meeting_reasoning = FitsOnScreenCombo()
         for label, value in REASONING_LEVELS:
             self.meeting_reasoning.addItem(t(label), value)
@@ -3091,6 +3103,7 @@ class SettingsWindow(QDialog):
         self.minutes_list.setMinimumHeight(70)
         self.minutes_list.setMaximumHeight(110)
         self.minutes_list.currentItemChanged.connect(self._show_minutes)
+        self.minutes_list.itemDoubleClicked.connect(self._open_meeting_doc)
         layout.addWidget(self.minutes_list)
 
         self.minutes_status = QLabel("")
@@ -3117,6 +3130,10 @@ class SettingsWindow(QDialog):
                 QUrl.fromLocalFile(str(cfg.MEETINGS_DIR))
             )
         )
+        open_rec = QPushButton(t("Open recording"))
+        open_rec.setToolTip(t(
+            "Play the selected meeting's WAV file with the default app."))
+        open_rec.clicked.connect(self._open_meeting_recording)
         delete = QPushButton(t("Delete selected"))
         delete.setObjectName("dangerButton")
         delete.clicked.connect(self._delete_minutes)
@@ -3127,7 +3144,7 @@ class SettingsWindow(QDialog):
         row.addWidget(self.minutes_retry)
         row.addStretch(1)
         layout.addLayout(row)
-        more = self._button_grid(folder, delete, reload_)
+        more = self._button_grid(folder, open_rec, delete, reload_)
         layout.addWidget(more)
         return box
 
@@ -3774,6 +3791,8 @@ class SettingsWindow(QDialog):
         self.meeting_other_name.setText(conf["meeting_other_name"])
         self.meeting_participants.setPlainText(conf["meeting_participants"])
         self.meeting_model.setCurrentText(conf["meeting_model"])
+        self._select_data(self.meeting_stt_engine,
+                          conf.get("meeting_stt_engine", "") or "")
         self._select_data(self.meeting_reasoning, conf["meeting_reasoning"])
         self._select_data(self.meeting_language, conf["meeting_language"])
         self.meeting_cleanup.setChecked(conf["meeting_cleanup"])
@@ -3920,6 +3939,8 @@ class SettingsWindow(QDialog):
         conf["meeting_participants"] = self.meeting_participants.toPlainText().strip()
         conf["meeting_model"] = (self.meeting_model.currentText().strip()
                                  or cfg.DEFAULTS["meeting_model"])
+        conf["meeting_stt_engine"] = (self.meeting_stt_engine.currentData()
+                                      or "")
         conf["meeting_reasoning"] = self.meeting_reasoning.currentData() or ""
         conf["meeting_language"] = self.meeting_language.currentData() or ""
         conf["meeting_cleanup"] = self.meeting_cleanup.isChecked()
@@ -4814,6 +4835,28 @@ class SettingsWindow(QDialog):
         self.meetings.run(row)
         self.minutes_retry.setEnabled(False)
         self.minutes_status.setText(t("Working…"))
+
+    def _open_meeting_doc(self, *_):
+        row = self._selected_meeting()
+        if not row:
+            return
+        doc_path, _wav = cfg.meeting_paths(row["base"])
+        if doc_path.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(doc_path)))
+        else:
+            self.minutes_status.setText(
+                row.get("error") or t("Nothing has been written yet."))
+
+    def _open_meeting_recording(self):
+        row = self._selected_meeting()
+        if not row:
+            return
+        _doc, wav_path = cfg.meeting_paths(row["base"])
+        if wav_path.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(wav_path)))
+        else:
+            self.minutes_status.setText(
+                t("The recording is gone: {path}", path=wav_path))
 
     def _delete_minutes(self):
         row = self._selected_meeting()

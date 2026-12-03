@@ -29,12 +29,119 @@ from PyQt6.QtCore import QObject, pyqtSignal
 import api
 import config as cfg
 import filetranscribe
+import livespeech
 import localspeech
 import vad
 from filetranscribe import Cancelled, format_timestamp
 from i18n import t
 
 _log = logging.getLogger("wordarc.meeting")
+
+# The meeting's own speech-to-text choice. "" follows dictation (a dictation
+# "live" falls back to batch, said out loud); "cloud"/"local" pin the engine;
+# "live" streams the finished recording through short Live sessions. The
+# minutes model ("meeting_model") is a separate setting and never decides
+# where the audio is transcribed.
+MEETING_STT_FOLLOW = ""
+MEETING_STT_LIVE = "live"
+
+# A Live session ends around 8 minutes, so a finished recording is replayed
+# through it in slices that stay well clear of the cap.
+LIVE_SLICE_SECONDS = 300
+
+
+def resolve_stt_engine(conf):
+    """(engine, fell_back) for this meeting run.
+
+    An explicit meeting choice wins. Otherwise dictation decides, except
+    "live": a dictation live session streams the microphone, while an old
+    meeting recording was always transcribed in batch — that de-facto
+    behaviour is kept, and the run says so instead of staying silent.
+    Choosing "live" for the meeting itself replays the recording through
+    short Live sessions instead.
+    """
+    wanted = (conf.get("meeting_stt_engine", "") or "").strip()
+    if wanted in ("cloud", "local", "live"):
+        return wanted, False
+    engine = conf.get("transcribe_engine", "cloud")
+    if engine == "live":
+        return "cloud", True
+    if engine == "local":
+        return "local", False
+    return "cloud", False
+
+
+class _MeetingEngineConf:
+    """transcribe_for with a forced engine, leaving shared settings alone.
+
+    The run happens on a worker thread while the settings window stays open;
+    flipping the real "transcribe_engine" for the run and back would briefly
+    lie to every other reader. Only the engine answer is overridden; reads,
+    writes and attribute caches (the CUDA failure verdicts) reach the real
+    config underneath.
+    """
+
+    def __init__(self, conf, engine):
+        object.__setattr__(self, "_conf", conf)
+        object.__setattr__(self, "_engine", engine)
+
+    def get(self, key, default=None):
+        if key == "transcribe_engine":
+            return self._engine
+        getter = getattr(self._conf, "get", None)
+        if callable(getter):
+            return getter(key, default)
+        try:
+            return self._conf[key]
+        except (KeyError, TypeError):
+            return default
+
+    def __getitem__(self, key):
+        return self._conf[key]
+
+    def __setitem__(self, key, value):
+        self._conf[key] = value
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_conf"), name)
+
+    def __setattr__(self, name, value):
+        setattr(object.__getattribute__(self, "_conf"), name, value)
+
+
+def check_recording(path):
+    """(channels, frames, rate) after proving the stopped WAV opens and reads.
+
+    A stop that raced a dying disk must not be filed as a finished recording:
+    this raises with the path in the message instead.
+    """
+    try:
+        with contextlib.closing(wave.open(str(path), "rb")) as wav:
+            channels = wav.getnchannels()
+            frames = wav.getnframes()
+            rate = wav.getframerate()
+            sampwidth = wav.getsampwidth()
+            wav.readframes(min(frames, wav.getframerate() or 1))
+    except (OSError, wave.Error, EOFError) as exc:
+        raise OSError(t("The recording cannot be read: {path} ({error})",
+                        path=path, error=exc))
+    if frames <= 0:
+        raise OSError(t("The recording cannot be read: {path} (no audio)",
+                        path=path))
+    # A stop cut off mid-write leaves a header promising more audio than the
+    # disk holds. The file is kept, but it must never be listed as a complete
+    # recording: prove the last frame reads instead of trusting the header.
+    try:
+        with contextlib.closing(wave.open(str(path), "rb")) as wav:
+            wav.setpos(max(frames - 1, 0))
+            tail = wav.readframes(1)
+    except (OSError, wave.Error, EOFError) as exc:
+        raise OSError(t("The recording cannot be read: {path} ({error})",
+                        path=path, error=exc))
+    if len(tail) < channels * sampwidth:
+        raise OSError(t("The recording is cut off and is not listed as "
+                        "complete: {path}", path=path))
+    return channels, frames, rate
 
 # Where the document stops being prose and starts being the transcript. It is a
 # comment, so it never shows up in a rendered document, and it is what a retry
@@ -70,6 +177,7 @@ class MeetingPipeline(QObject):
         self._thread = None
         self._stop = threading.Event()
         self._base = ""
+        self._engine_used = ""
 
     @property
     def busy(self):
@@ -128,17 +236,24 @@ class MeetingPipeline(QObject):
             if not transcript:
                 if not wav_path.exists():
                     raise api.ApiError(t("The recording is gone: {path}", path=wav_path))
+                try:
+                    check_recording(wav_path)
+                except OSError as exc:
+                    raise api.ApiError(str(exc))
                 workdir = tempfile.mkdtemp(prefix="wordarc-meeting-")
                 transcript = self._transcribe(client, str(wav_path), workdir)
-                if self.conf["meeting_cleanup"]:
-                    self._check()
-                    self._say(t("Cleaning up…"))
-                    transcript = self._cleanup(client, transcript)
-                # On disk before the summary is attempted: if the summary fails,
-                # a retry starts from here instead of from the audio.
+                # The raw transcript lands on disk before the optional cleanup
+                # runs: if cleanup fails, the retry reuses this instead of
+                # paying for the transcription again.
                 self._write(doc_path, "", transcript, entry)
-                cfg.update_meeting(base, status="transcribed", error="")
+                cfg.update_meeting(base, status="transcribed", error="",
+                                   stt_engine=self._engine_used)
                 have_transcript = True
+            if transcript and self.conf["meeting_cleanup"]:
+                self._check()
+                self._say(t("Cleaning up…"))
+                transcript = self._cleanup(client, transcript)
+                self._write(doc_path, "", transcript, entry)
 
             self._check()
             self._say(t("Writing the minutes…"))
@@ -152,7 +267,8 @@ class MeetingPipeline(QObject):
             )
             title = self._write(doc_path, minutes, transcript, entry)
             cfg.update_meeting(base, status="done", error="", title=title,
-                               model=self.conf["meeting_model"])
+                               model=self.conf["meeting_model"],
+                               stt_engine=self._engine_used)
             self._discard_audio(wav_path)
             self.conf.record_api_success(client.active_slot, len(keys))
             self.finished.emit(base, title)
@@ -160,8 +276,8 @@ class MeetingPipeline(QObject):
         except (Cancelled, api.Cancelled, localspeech.Cancelled):
             cfg.update_meeting(base, error=t("Stopped."))
             self._say(t("Stopped."))
-        except (api.ApiError, localspeech.LocalSpeechError, OSError,
-                subprocess.SubprocessError, wave.Error) as exc:
+        except (api.ApiError, livespeech.LiveError, localspeech.LocalSpeechError,
+                OSError, subprocess.SubprocessError, wave.Error) as exc:
             _log.warning("meeting pipeline failed (%s)", type(exc).__name__)
             # Only an API error advances the order; a cancellation is kept in the
             # branch above and never touches the order.
@@ -196,10 +312,39 @@ class MeetingPipeline(QObject):
 
     def _transcribe(self, client, wav_path, workdir):
         conf = self.conf
+        engine, fell_back = resolve_stt_engine(conf)
+        self._engine_used = engine
+        if fell_back:
+            # Dictation streams live, but a recording it left behind was
+            # always transcribed in batch: keep that behaviour, and say so
+            # instead of silently switching engines.
+            self._say(t(
+                "Dictation is set to Instant transcription; this recording "
+                "is transcribed with Batch transcription. To replay meetings "
+                "live instead, choose Instant in the meeting's Transcription "
+                "setting."))
+            _log.info("meeting %s: dictation engine is live, using batch",
+                      self._base)
         mine, theirs = split_channels(wav_path, workdir)
         language = conf["meeting_language"] or conf["language"]
         hint = conf.meeting_hint()
 
+        if engine == "live":
+            keys = conf.gemini_keys()
+            mode = conf.get("live_transcription_mode", "smart") or "smart"
+            segments = []
+            for path, speaker in ((mine, "mine"), (theirs, "theirs")):
+                for start, end, body in transcribe_live_wav(
+                        path, 0.0, keys, mode=mode,
+                        should_stop=self._check):
+                    segments.append((start, end, body, speaker))
+            if not segments:
+                raise api.ApiError(t(
+                    "The audio held no recognisable speech. The recording is kept."))
+            names = conf.speaker_names()
+            return render_turns(merge_turns(segments), names[0], names[1])
+
+        view = _MeetingEngineConf(conf, engine)
         sides = []
         for path, speaker in ((mine, "mine"), (theirs, "theirs")):
             chunk_dir = os.path.join(workdir, speaker)
@@ -221,13 +366,15 @@ class MeetingPipeline(QObject):
                 if self._silent(chunk_path):
                     stats[speaker]["silent"] += 1
                     continue
-                # A ten-minute chunk of one side is read with whatever engine
-                # the settings name. Attribution never depended on the model —
-                # the two channels were split before anything transcribed them —
-                # so the local engine is safe here, and an hour of meeting
-                # audio stops leaving the computer.
+                # A ten-minute chunk of one side is read with the meeting's own
+                # engine. Attribution never depended on the model — the two
+                # channels were split before anything transcribed them — so
+                # the local engine is safe here, and an hour of meeting audio
+                # stops leaving the computer. A local failure never falls
+                # through to the cloud: transcribe_for raises instead of
+                # uploading, and the recording stays on disk for a retry.
                 found = localspeech.transcribe_for(
-                    conf, chunk_path, language=language, prompt=hint,
+                    view, chunk_path, language=language, prompt=hint,
                     should_stop=self._check,
                     with_segments=True,
                     client=client,
@@ -311,15 +458,11 @@ class MeetingPipeline(QObject):
         return title
 
     def _discard_audio(self, wav_path):
-        if self.conf["meeting_keep_audio"]:
-            return
-        try:
-            wav_path.unlink(missing_ok=True)
-        except OSError as exc:
-            # The user believes the recording is gone; the least this can do is
-            # leave a trace of where it actually is.
-            _log.warning("could not delete the meeting recording (%s); kept %s",
-                         exc, wav_path)
+        # Every stopped recording is kept — including a successful one — so a
+        # later settings choice can retry the same file with another engine.
+        # Only an explicit cancel or delete removes it. The old
+        # "meeting_keep_audio" switch stays accepted and ignored.
+        _log.info("keeping the meeting recording %s", wav_path)
 
 
 # --- audio ----------------------------------------------------------------
@@ -380,6 +523,69 @@ def wav_duration(path):
     with contextlib.closing(wave.open(path, "rb")) as wav:
         rate = wav.getframerate() or 1
         return wav.getnframes() / float(rate)
+
+
+def transcribe_live_wav(mono_wav_path, offset, keys, mode="SMART",
+                        chunk_seconds=LIVE_SLICE_SECONDS, should_stop=None,
+                        session_factory=None):
+    """[(start, end, text)] by replaying a mono WAV through Live sessions.
+
+    One short session per slice (each well under the ~8-minute server cap),
+    slices in time order, each channel on its own: attribution was already
+    settled when the stereo recording was split. A slice the server refuses
+    is an error naming the slice — never a quiet hole in the minutes. Empty
+    answers are silence and skipped; when every slice stays silent the caller
+    raises its usual empty-audio error.
+    """
+    if session_factory is None:
+        def session_factory(keys, mode):
+            return livespeech.LiveSession.open_with_keys(
+                keys, mode=mode, should_stop=should_stop)
+    with contextlib.closing(wave.open(str(mono_wav_path), "rb")) as wav:
+        if wav.getnchannels() != 1 or wav.getsampwidth() != 2:
+            raise api.ApiError(t("This recording is not a two-channel meeting."))
+        rate = wav.getframerate()
+        if rate != livespeech.RATE:
+            raise api.ApiError(t(
+                "Live transcription needs {want} Hz audio, the recording "
+                "has {have} Hz.", want=livespeech.RATE, have=rate))
+        per_slice = int(chunk_seconds * rate)
+        slices = []
+        index = 0
+        while True:
+            frames = wav.readframes(per_slice)
+            if not frames:
+                break
+            slices.append((index, frames))
+            index += 1
+    segments = []
+    count = len(slices)
+    for number, (index, frames) in enumerate(slices, start=1):
+        if should_stop is not None and should_stop():
+            raise Cancelled
+        try:
+            session = session_factory(keys, mode)
+            try:
+                session.push(frames)
+                text = (session.finish() or "").strip()
+            finally:
+                try:
+                    session.cancel()
+                except Exception:
+                    pass
+        except livespeech.SilenceError:
+            # A slice with no speech is normal: skip it, not the meeting.
+            _log.info("meeting live slice %d/%d held no speech; skipped",
+                      number, count)
+            continue
+        except livespeech.LiveError as exc:
+            raise api.ApiError(t("Live slice {index}/{count} failed: {error}",
+                                 index=number, count=count, error=exc))
+        if text:
+            at = offset + index * chunk_seconds
+            stop = offset + index * chunk_seconds + len(frames) / float(rate)
+            segments.append((at, stop, text))
+    return segments
 
 
 # --- the timeline ----------------------------------------------------------

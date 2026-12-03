@@ -54,6 +54,8 @@ class LiveSession:
         self._end_seen = False
         self._completed = False
         self.error = ""
+        self.silent = False
+        self.broken = False
         self.text = ""
         self.limit_hit = threading.Event()
         self.done = threading.Event()
@@ -116,13 +118,19 @@ class LiveSession:
         self._queue.put(None)
         if self._thread is not None:
             self._thread.join(timeout=25)
+        if self.broken:
+            # The stream died mid-slice: any partial text is incomplete and
+            # must not count as a finished slice.
+            raise LiveError(self.error or t("Live transcription failed."))
         if self.text.strip():
             return self.text.strip()
         if self.error:
+            if self.silent:
+                raise SilenceError(self.error)
             raise LiveError(self.error)
         if self._sent < MIN_PCM:
             raise LiveError(t("Recording too short, speak for at least 0.3 s"))
-        raise LiveError(t("No speech detected"))
+        raise SilenceError(t("No speech detected"))
 
     def cancel(self):
         self._closing = True
@@ -178,9 +186,11 @@ class LiveSession:
                 if self.limit_hit.is_set():
                     self.error = t("Live transcription stops at 8 minutes.")
                 else:
+                    self.silent = True
                     self.error = t("No speech detected")
         except Exception as exc:
             if not self._closing:
+                self.broken = True
                 detail = _redact(str(exc), self._key)
                 self.error = detail[:300] or t("Live transcription failed.")
         finally:
@@ -330,6 +340,10 @@ def _failure(message, key):
 
 class LiveError(Exception):
     """A live-transcription error that can be shown to the user."""
+
+
+class SilenceError(LiveError):
+    """A slice held no speech: skip it, not the meeting."""
 
 
 class _Socket:

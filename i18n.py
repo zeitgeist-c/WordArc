@@ -950,9 +950,50 @@ TR = {
     "WordArc: the meeting is written up": "WordArc: tutanak hazır",
     "Meeting failed: {error}": "Toplantı başarısız: {error}",
     "WordArc: the meeting could not be written up": "WordArc: tutanak çıkarılamadı",
+    "Transcription": "Yazıya dökme",
+    "Open recording": "Kaydı aç",
+    "Play the selected meeting's WAV file with the default app.":
+        "Seçili toplantının WAV dosyasını varsayılan uygulamayla aç.",
+    "Could not list the recording ({error}). Audio kept: {path}":
+        "Kayıt listelenemedi ({error}). Ses kaydı duruyor: {path}",
+    "The recording cannot be read: {path} ({error})":
+        "Ses kaydı okunamıyor: {path} ({error})",
+    "The recording cannot be read: {path} (no audio)":
+        "Ses kaydı okunamıyor: {path} (ses yok)",
+    "The recording is cut off and is not listed as complete: {path}":
+        "Ses kaydı yarıda kesilmiş, tam kayıt olarak listelenmiyor: {path}",
+    "Dictation is set to Instant transcription; this recording "
+    "is transcribed with Batch transcription. To replay meetings "
+    "live instead, choose Instant in the meeting's Transcription "
+    "setting.":
+        "Dikte Anlık çeviride; bu kayıt Toplu çeviriyle yazıya dökülüyor. "
+        "Toplantıları canlı oynatmak için toplantının Yazıya dökme ayarında "
+        "Anlık'ı seç.",
+    "Live transcription needs {want} Hz audio, the recording has {have} Hz.":
+        "Canlı çeviri {want} Hz ses ister, kayıtta {have} Hz var.",
+    "Live slice {index}/{count} failed: {error}":
+        "Canlı parça {index}/{count} başarısız: {error}",
+    "Every stopped recording is kept, so a meeting can be retried "
+    "with another engine from the Meeting tab. Only Cancel or Delete "
+    "removes it.":
+        "Durdurulan her kayıt saklanır; toplantı, Toplantı sekmesinden başka "
+        "bir motorla yeniden denenebilir. Kaydı yalnız İptal veya Sil kaldırır.",
+    "Which engine turns the recording into text. This is not the "
+    "minutes model above it. Same as dictation follows the dictation "
+    "choice; a dictation Live choice falls back to Batch and says so. "
+    "Local never uploads the audio: a local failure is reported, "
+    "the cloud is not used instead.":
+        "Kaydı hangi motorun yazıya dökeceği. Üstteki tutanak modelinden "
+        "farklıdır. Diktedekiyle aynı, dikte seçimini izler; dikte Anlık "
+        "ise Topluya döner ve bunu söyler. Yerel, sesi asla yüklemez: "
+        "yerel hata verirse bildirilir, yerine bulut kullanılmaz.",
     "{error}\n\nThe recording has been kept. Settings → Meeting can try again.":
         "{error}\n\nSes kaydı duruyor. Ayarlar → Toplantı üzerinden yeniden "
         "denenebilir.",
+    "{error}\n\nThe recording has been kept at {path}. Settings → "
+    "Meeting can try again.":
+        "{error}\n\nSes kaydı şurada duruyor: {path}. Ayarlar → Toplantı "
+        "üzerinden yeniden denenebilir.",
     "Recording saved. The previous meeting is still being written up, so start "
     "this one from Settings → Meeting when it is done.":
         "Kayıt saklandı. Önceki toplantının tutanağı hâlâ çıkarılıyor; bu kaydı o "
@@ -1204,6 +1245,18 @@ _BR_DE = {
     "Speak settings": "Vorlese-Einstellungen",
     "Screenshot settings": "Screenshot-Einstellungen",
     "Audio file cleanup": "Audiobereinigung",
+    "Transcription": "Transcription",
+    "Open recording": "Open recording",
+    "Play the selected meeting's WAV file with the default app.": "Play the selected meeting's WAV file with the default app.",
+    "Could not list the recording ({error}). Audio kept: {path}": "Could not list the recording ({error}). Audio kept: {path}",
+    "The recording cannot be read: {path} ({error})": "The recording cannot be read: {path} ({error})",
+    "The recording cannot be read: {path} (no audio)": "The recording cannot be read: {path} (no audio)", "The recording is cut off and is not listed as complete: {path}": "The recording is cut off and is not listed as complete: {path}",
+    "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.": "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.",
+    "Live transcription needs {want} Hz audio, the recording has {have} Hz.": "Live transcription needs {want} Hz audio, the recording has {have} Hz.",
+    "Live slice {index}/{count} failed: {error}": "Live slice {index}/{count} failed: {error}",
+    "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.": "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.",
+    "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.": "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.",
+    "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.": "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.",
 }
 
 _BR_ES = {
@@ -1248,6 +1301,18 @@ _BR_ES = {
     "Speak settings": "Ajustes de lectura",
     "Screenshot settings": "Ajustes de captura",
     "Audio file cleanup": "Limpieza de audio",
+    "Transcription": "Transcription",
+    "Open recording": "Open recording",
+    "Play the selected meeting's WAV file with the default app.": "Play the selected meeting's WAV file with the default app.",
+    "Could not list the recording ({error}). Audio kept: {path}": "Could not list the recording ({error}). Audio kept: {path}",
+    "The recording cannot be read: {path} ({error})": "The recording cannot be read: {path} ({error})",
+    "The recording cannot be read: {path} (no audio)": "The recording cannot be read: {path} (no audio)", "The recording is cut off and is not listed as complete: {path}": "The recording is cut off and is not listed as complete: {path}",
+    "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.": "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.",
+    "Live transcription needs {want} Hz audio, the recording has {have} Hz.": "Live transcription needs {want} Hz audio, the recording has {have} Hz.",
+    "Live slice {index}/{count} failed: {error}": "Live slice {index}/{count} failed: {error}",
+    "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.": "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.",
+    "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.": "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.",
+    "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.": "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.",
 }
 
 _BR_FR = {
@@ -1292,6 +1357,18 @@ _BR_FR = {
     "Speak settings": "Réglages de lecture",
     "Screenshot settings": "Réglages de capture",
     "Audio file cleanup": "Nettoyage audio",
+    "Transcription": "Transcription",
+    "Open recording": "Open recording",
+    "Play the selected meeting's WAV file with the default app.": "Play the selected meeting's WAV file with the default app.",
+    "Could not list the recording ({error}). Audio kept: {path}": "Could not list the recording ({error}). Audio kept: {path}",
+    "The recording cannot be read: {path} ({error})": "The recording cannot be read: {path} ({error})",
+    "The recording cannot be read: {path} (no audio)": "The recording cannot be read: {path} (no audio)", "The recording is cut off and is not listed as complete: {path}": "The recording is cut off and is not listed as complete: {path}",
+    "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.": "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.",
+    "Live transcription needs {want} Hz audio, the recording has {have} Hz.": "Live transcription needs {want} Hz audio, the recording has {have} Hz.",
+    "Live slice {index}/{count} failed: {error}": "Live slice {index}/{count} failed: {error}",
+    "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.": "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.",
+    "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.": "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.",
+    "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.": "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.",
 }
 
 _BR_IT = {
@@ -1336,6 +1413,18 @@ _BR_IT = {
     "Speak settings": "Impostazioni lettura",
     "Screenshot settings": "Impostazioni screenshot",
     "Audio file cleanup": "Pulizia audio",
+    "Transcription": "Transcription",
+    "Open recording": "Open recording",
+    "Play the selected meeting's WAV file with the default app.": "Play the selected meeting's WAV file with the default app.",
+    "Could not list the recording ({error}). Audio kept: {path}": "Could not list the recording ({error}). Audio kept: {path}",
+    "The recording cannot be read: {path} ({error})": "The recording cannot be read: {path} ({error})",
+    "The recording cannot be read: {path} (no audio)": "The recording cannot be read: {path} (no audio)", "The recording is cut off and is not listed as complete: {path}": "The recording is cut off and is not listed as complete: {path}",
+    "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.": "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.",
+    "Live transcription needs {want} Hz audio, the recording has {have} Hz.": "Live transcription needs {want} Hz audio, the recording has {have} Hz.",
+    "Live slice {index}/{count} failed: {error}": "Live slice {index}/{count} failed: {error}",
+    "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.": "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.",
+    "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.": "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.",
+    "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.": "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.",
 }
 
 _BR_PB = {
@@ -1380,6 +1469,18 @@ _BR_PB = {
     "Speak settings": "Ajustes de leitura",
     "Screenshot settings": "Ajustes de captura de tela",
     "Audio file cleanup": "Limpeza de áudio",
+    "Transcription": "Transcription",
+    "Open recording": "Open recording",
+    "Play the selected meeting's WAV file with the default app.": "Play the selected meeting's WAV file with the default app.",
+    "Could not list the recording ({error}). Audio kept: {path}": "Could not list the recording ({error}). Audio kept: {path}",
+    "The recording cannot be read: {path} ({error})": "The recording cannot be read: {path} ({error})",
+    "The recording cannot be read: {path} (no audio)": "The recording cannot be read: {path} (no audio)", "The recording is cut off and is not listed as complete: {path}": "The recording is cut off and is not listed as complete: {path}",
+    "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.": "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.",
+    "Live transcription needs {want} Hz audio, the recording has {have} Hz.": "Live transcription needs {want} Hz audio, the recording has {have} Hz.",
+    "Live slice {index}/{count} failed: {error}": "Live slice {index}/{count} failed: {error}",
+    "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.": "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.",
+    "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.": "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.",
+    "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.": "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.",
 }
 
 _BR_NL = {
@@ -1424,6 +1525,18 @@ _BR_NL = {
     "Speak settings": "Voorleesinstellingen",
     "Screenshot settings": "Schermopname-instellingen",
     "Audio file cleanup": "Audio-opschoning",
+    "Transcription": "Transcription",
+    "Open recording": "Open recording",
+    "Play the selected meeting's WAV file with the default app.": "Play the selected meeting's WAV file with the default app.",
+    "Could not list the recording ({error}). Audio kept: {path}": "Could not list the recording ({error}). Audio kept: {path}",
+    "The recording cannot be read: {path} ({error})": "The recording cannot be read: {path} ({error})",
+    "The recording cannot be read: {path} (no audio)": "The recording cannot be read: {path} (no audio)", "The recording is cut off and is not listed as complete: {path}": "The recording is cut off and is not listed as complete: {path}",
+    "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.": "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.",
+    "Live transcription needs {want} Hz audio, the recording has {have} Hz.": "Live transcription needs {want} Hz audio, the recording has {have} Hz.",
+    "Live slice {index}/{count} failed: {error}": "Live slice {index}/{count} failed: {error}",
+    "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.": "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.",
+    "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.": "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.",
+    "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.": "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.",
 }
 
 # Pending rollout translation: English source kept, UI falls back to English.
@@ -1469,6 +1582,18 @@ _BR_PENDING = {
     "Speak settings": "Speak settings",
     "Screenshot settings": "Screenshot settings",
     "Audio file cleanup": "Audio file cleanup",
+    "Transcription": "Transcription",
+    "Open recording": "Open recording",
+    "Play the selected meeting's WAV file with the default app.": "Play the selected meeting's WAV file with the default app.",
+    "Could not list the recording ({error}). Audio kept: {path}": "Could not list the recording ({error}). Audio kept: {path}",
+    "The recording cannot be read: {path} ({error})": "The recording cannot be read: {path} ({error})",
+    "The recording cannot be read: {path} (no audio)": "The recording cannot be read: {path} (no audio)", "The recording is cut off and is not listed as complete: {path}": "The recording is cut off and is not listed as complete: {path}",
+    "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.": "Dictation is set to Instant transcription; this recording is transcribed with Batch transcription. To replay meetings live instead, choose Instant in the meeting's Transcription setting.",
+    "Live transcription needs {want} Hz audio, the recording has {have} Hz.": "Live transcription needs {want} Hz audio, the recording has {have} Hz.",
+    "Live slice {index}/{count} failed: {error}": "Live slice {index}/{count} failed: {error}",
+    "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.": "Every stopped recording is kept, so a meeting can be retried with another engine from the Meeting tab. Only Cancel or Delete removes it.",
+    "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.": "Which engine turns the recording into text. This is not the minutes model above it. Same as dictation follows the dictation choice; a dictation Live choice falls back to Batch and says so. Local never uploads the audio: a local failure is reported, the cloud is not used instead.",
+    "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.": "{error}\n\nThe recording has been kept at {path}. Settings → Meeting can try again.",
 }
 
 # Per-language tables. English is the source language: no table needed,

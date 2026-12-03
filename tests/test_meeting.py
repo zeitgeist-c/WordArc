@@ -91,7 +91,7 @@ class TestSummaryFailure(unittest.TestCase):
         client.cleanup.side_effect = api.ApiError("summary failed")
         pipe = self._pipeline(updates, client)
         paths = (pathlib.Path(workdir) / "doc.md", pathlib.Path(workdir) / "rec.wav")
-        paths[1].write_bytes(b"RIFF")
+        _write_stereo(str(paths[1]))
         for patch in self._patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -100,7 +100,8 @@ class TestSummaryFailure(unittest.TestCase):
                                return_value="fresh transcript"):
             pipe._work({"base": "2026-01-01-1200", "status": ""})
 
-        self.assertEqual(updates[0], {"status": "transcribed", "error": ""})
+        self.assertEqual(updates[0], {"status": "transcribed", "error": "",
+                                      "stt_engine": ""})
         self.assertEqual(updates[-1],
                          {"status": "transcribed", "error": "summary failed"})
 
@@ -112,7 +113,7 @@ class TestSummaryFailure(unittest.TestCase):
         client.active_slot = 0
         pipe = self._pipeline(updates, client)
         wav = pathlib.Path(workdir) / "rec.wav"
-        wav.write_bytes(b"RIFF")
+        _write_stereo(str(wav))
         paths = (pathlib.Path(workdir) / "doc.md", wav)
         for patch in self._patches:
             patch.start()
@@ -243,7 +244,7 @@ class TestApiRotation(unittest.TestCase):
         self.addCleanup(shutil.rmtree, workdir, True)
         paths = (pathlib.Path(workdir) / "doc.md",
                  pathlib.Path(workdir) / "rec.wav")
-        paths[1].write_bytes(b"RIFF")
+        _write_stereo(str(paths[1]))
         created = {}
         def factory(api_keys, **kwargs):
             created.update(keys=list(api_keys), kwargs=kwargs)

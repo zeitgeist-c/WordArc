@@ -1283,10 +1283,21 @@ class WordArc:
 
     def _on_meeting_recorded(self, path, duration):
         entry = meeting.new_entry(self.meeting_base, duration)
+        # The writer thread closed the WAV before this signal: prove the file
+        # the stop left behind really opens and reads. A half-written take is
+        # never filed as a finished recording; the error names where it is.
+        try:
+            meeting.check_recording(path)
+        except OSError as exc:
+            self._on_meeting_failed(entry["base"], str(exc))
+            return
         try:
             cfg.save_meeting(entry)
         except OSError as exc:
-            self._on_meeting_failed(entry["base"], str(exc))
+            self._on_meeting_failed(
+                entry["base"],
+                t("Could not list the recording ({error}). Audio kept: {path}",
+                  error=exc, path=path))
             return
         # On the way out there is no time to write anything up; the recording is
         # on disk and listed, and the Meeting tab can pick it up next time.
@@ -1344,10 +1355,12 @@ class WordArc:
             self.settings_window.set_recording_state("meeting", M_IDLE, error)
         first_line = error.strip().splitlines()[0]
         self.overlay.show_error(t("Meeting failed: {error}", error=first_line))
+        _doc, wav_path = cfg.meeting_paths(base)
         self.tray.showMessage(
             t("WordArc: the meeting could not be written up"),
-            t("{error}\n\nThe recording has been kept. Settings → Meeting can "
-              "try again.", error=error),
+            t("{error}\n\nThe recording has been kept at {path}. Settings → "
+              "Meeting can try again.",
+              error=error, path=wav_path),
             QSystemTrayIcon.MessageIcon.Warning, 12000,
         )
 
