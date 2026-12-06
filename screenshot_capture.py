@@ -25,6 +25,8 @@ from PyQt6.QtWidgets import (QButtonGroup, QColorDialog, QDialog,
 
 import api
 import ocr
+import theme
+import window_targets
 from config import SCREENSHOT_TRANSLATE_PROMPT
 from i18n import t
 from screenshot_editor import (DEFAULT_COLOR, DEFAULT_WIDTH, LINE_TOOLS,
@@ -53,6 +55,7 @@ def _tool_icon(name, color="#e9edf5"):
         "speak": '<path d="M4 9v6h4l5 4V5L8 9H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>',
         "translate": '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c3.2 3.6 3.2 13.4 0 17M12 3.5c-3.2 3.6-3.2 13.4 0 17"/>',
         "save": '<path d="M4 3h13l4 4v14H3V3zM7 3v6h10V3M7 21v-8h10v8"/>',
+        "record": '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5" fill="#f44e5c" stroke="none"/>',
         "cancel": '<path d="m6 6 12 12M18 6 6 18"/>',
         "color": f'<circle cx="12" cy="12" r="8" fill="{color}" stroke="#ffffff"/>',
         "fill": f'<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16v8H4z" fill="{color}"/>',
@@ -109,6 +112,7 @@ class RegionOverlay(QWidget):
     ocr_requested = pyqtSignal(QImage)
     speak_requested = pyqtSignal(QImage)
     translate_requested = pyqtSignal(QImage)
+    record_requested = pyqtSignal(object)
     cancelled = pyqtSignal()
     activated = pyqtSignal()
 
@@ -170,48 +174,53 @@ class RegionOverlay(QWidget):
         return QRect(QPoint(0, 0), self._screen_size)
 
     def _toolbar_sep(self, row):
+        pal = theme.palette()
         sep = QFrame(self.toolbar)
         sep.setFrameShape(QFrame.Shape.VLine)
         sep.setFrameShadow(QFrame.Shadow.Plain)
-        sep.setFixedWidth(3)
+        sep.setFixedWidth(2)
         sep.setFixedHeight(18)
-        sep.setStyleSheet("color: #4a5266;")
+        sep.setStyleSheet(f"color: {pal.border};")
         row.addWidget(sep)
 
     def _build_toolbar(self):
+        pal = theme.palette()
+        self._icon_color = pal.text
         self.toolbar = QFrame(self)
         self.toolbar.setObjectName("captureToolbar")
         self.toolbar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.toolbar.setStyleSheet("""
-            QFrame#captureToolbar {
-                background: #20242e; border: 1px solid #444b5c;
-                border-radius: 10px;
-            }
-            QToolButton {
+        self.toolbar.setStyleSheet(f"""
+            QFrame#captureToolbar {{
+                background: {pal.surface}; border: 1px solid {pal.border};
+                border-radius: 12px;
+            }}
+            QToolButton {{
                 background: transparent; border: 1px solid transparent;
-                border-radius: 6px; padding: 0; color: #e9edf5;
-            }
-            QToolButton:hover { background: #383f50; border-color: #59647b; }
-            QToolButton:checked { background: #554477; border-color: #ae91ef; }
-            QToolButton:pressed { background: #63518a; }
-            QToolButton:disabled { background: transparent; border-color: transparent; }
+                border-radius: 6px; padding: 0; color: {pal.text};
+            }}
+            QToolButton:hover {{ background: {pal.hover}; border-color: {pal.border}; }}
+            QToolButton:checked {{ background: {pal.selected}; border-color: {pal.violet}; }}
+            QToolButton:pressed {{ background: {pal.primary}; color: #FFFFFF; }}
+            QToolButton:disabled {{ background: transparent; border-color: transparent; }}
             QToolButton#screenshotOverlayCopy,
             QToolButton#screenshotOverlayOcr,
             QToolButton#screenshotOverlaySpeak,
-            QToolButton#screenshotOverlayTranslate { background: #665096; }
+            QToolButton#screenshotOverlayTranslate {{ background: {pal.selected}; border-color: {pal.violet}; }}
             QToolButton#screenshotOverlayCopy:hover,
             QToolButton#screenshotOverlayOcr:hover,
             QToolButton#screenshotOverlaySpeak:hover,
-            QToolButton#screenshotOverlayTranslate:hover { background: #8064b8; }
-            QToolButton#screenshotOverlayCancel:hover { background: #823d4c; }
-            QSpinBox {
-                background: #2d3341; color: #e9edf5; border: 1px solid #444b5c;
-                border-radius: 5px; padding: 1px; min-width: 28px;
-            }
-            QToolTip { background: #20242e; color: #ffffff; border: 1px solid #59647b; }
+            QToolButton#screenshotOverlayTranslate:hover {{ background: {pal.primary}; color: #FFFFFF; }}
+            QToolButton#screenshotOverlayRecord {{ background: {pal.surface_alt}; border-color: {pal.danger}; }}
+            QToolButton#screenshotOverlayRecord:hover {{ background: {pal.danger_fill}; border-color: {pal.danger}; }}
+            QToolButton#screenshotOverlayCancel:hover {{ background: {pal.danger_fill}; border-color: {pal.danger}; }}
+            QSpinBox {{
+                background: {pal.surface_alt}; color: {pal.text}; border: 1px solid {pal.border};
+                border-radius: 5px; padding: 1px; min-width: 26px;
+            }}
+            QToolTip {{ background: {pal.surface}; color: {pal.text}; border: 1px solid {pal.border}; }}
         """)
         layout = QVBoxLayout(self.toolbar)
-        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setContentsMargins(6, 5, 6, 5)
         layout.setSpacing(3)
 
         # Tools sit in meaning groups behind thin separators: navigation and
@@ -263,8 +272,8 @@ class RegionOverlay(QWidget):
         self.width_box.setValue(DEFAULT_WIDTH)
         self.width_box.setToolTip(t("Width"))
         self.width_box.setAccessibleName(t("Width"))
-        self.width_box.setFixedWidth(40)
-        self.width_box.setFixedHeight(26)
+        self.width_box.setFixedWidth(36)
+        self.width_box.setFixedHeight(25)
         self.width_box.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.width_box.valueChanged.connect(self._set_width)
         options.addWidget(self.width_box)
@@ -301,6 +310,10 @@ class RegionOverlay(QWidget):
         # visibility. The API key is checked when the worker runs, not here.
         self.translate_button.setVisible(ocr.is_available())
         options.addWidget(self.translate_button)
+        self.record_button = self._toolbar_button("record", "Record video of area")
+        self.record_button.setObjectName("screenshotOverlayRecord")
+        self.record_button.clicked.connect(self._quick_record)
+        options.addWidget(self.record_button)
         self.save_button = self._toolbar_button("save", "Save", "Ctrl+S")
         self.save_button.setObjectName("screenshotOverlaySave")
         self.save_button.clicked.connect(self._quick_save)
@@ -315,9 +328,10 @@ class RegionOverlay(QWidget):
 
     def _toolbar_button(self, icon, label, shortcut=""):
         button = QToolButton(self.toolbar)
-        button.setIcon(_tool_icon(icon))
-        button.setIconSize(QSize(17, 17))
-        button.setFixedSize(26, 26)
+        color = getattr(self, "_icon_color", theme.palette().text)
+        button.setIcon(_tool_icon(icon, color))
+        button.setIconSize(QSize(16, 16))
+        button.setFixedSize(25, 25)
         button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         button.setToolTip(t(label) + (f" ({shortcut})" if shortcut else ""))
         button.setAccessibleName(t(label))
@@ -409,6 +423,25 @@ class RegionOverlay(QWidget):
         if image is None:
             return
         self.translate_requested.emit(image)
+
+    def _physical_selection_rect(self):
+        if self.selection.isNull():
+            return None
+        origin = self.screen.geometry().topLeft()
+        scale = self._scale or 1.0
+        sel = self.selection.normalized()
+        return QRect(
+            int(round(origin.x() + sel.x() * scale)),
+            int(round(origin.y() + sel.y() * scale)),
+            max(2, int(round(sel.width() * scale))),
+            max(2, int(round(sel.height() * scale))),
+        )
+
+    def _quick_record(self):
+        rect = self._physical_selection_rect()
+        if rect is None:
+            return
+        self.record_requested.emit(rect)
 
     def _undo(self):
         if self.model.undo():
@@ -1001,23 +1034,24 @@ class TranslationResultDialog(QDialog):
         self._text = str(text or "")
         self.setWindowTitle(t("Screenshot translation"))
         self.setMinimumSize(self.MIN_WIDTH, 220)
-        self.setStyleSheet("""
-            TranslationResultDialog {
-                background: #20242e;
-            }
-            QTextEdit {
-                background: #262c38; color: #e9edf5;
-                border: 1px solid #444b5c; border-radius: 8px;
+        pal = theme.palette()
+        self.setStyleSheet(f"""
+            TranslationResultDialog {{
+                background: {pal.window};
+            }}
+            QTextEdit {{
+                background: {pal.surface}; color: {pal.text};
+                border: 1px solid {pal.border}; border-radius: 8px;
                 padding: 10px 12px;
                 font-size: 14px;
-            }
-            QPushButton {
-                background: #383f50; color: #e9edf5;
-                border: 1px solid #59647b; border-radius: 6px;
+            }}
+            QPushButton {{
+                background: {pal.surface_alt}; color: {pal.text};
+                border: 1px solid {pal.border}; border-radius: 6px;
                 padding: 6px 12px;
-            }
-            QPushButton:hover { background: #454d63; }
-            QPushButton:default { border-color: #7c8aff; }
+            }}
+            QPushButton:hover {{ background: {pal.hover}; border-color: {pal.violet}; }}
+            QPushButton:default {{ background: {pal.primary}; color: #FFFFFF; border-color: {pal.primary}; }}
         """)
         layout = QVBoxLayout(self)
         self._view = QTextEdit(self)
@@ -1062,6 +1096,7 @@ class ScreenshotController(QWidget):
     ocr_done = pyqtSignal(str)
     speak_done = pyqtSignal(str)
     translate_done = pyqtSignal(str)
+    record_region_requested = pyqtSignal(object)
     # Fired on the GUI thread the moment a screenshot translation leaves for
     # the network, so the owner can say "waiting" (tray balloon). The overlay
     # is already gone by then, so nothing on screen says what is happening.
@@ -1075,6 +1110,7 @@ class ScreenshotController(QWidget):
         self._overlays = []
         self._screen = None
         self._mode = "region"
+        self._target_hwnd = 0
         self._speak_next = False
 
         self._hidden_owner = None
@@ -1120,7 +1156,47 @@ class ScreenshotController(QWidget):
             return
         self._screen = screen
         self._mode = mode
+        self._target_hwnd = 0
         self._speak_next = speak
+        self._begin_capture_delay(parent, delay_ms=160)
+
+    def start_for_target(self, target_kind: str, target_value: int, parent=None):
+        """Capture a specific monitor index or open window handle."""
+        self._capture_timer.stop()
+        if self._overlay is not None or self._hidden_owner is not None:
+            self._cancel_overlay()
+        screens = QGuiApplication.screens()
+        screen = None
+        if target_kind == "monitor":
+            idx = int(target_value)
+            if 0 <= idx < len(screens):
+                screen = screens[idx]
+            else:
+                screen = QGuiApplication.primaryScreen()
+            self._mode = "screen"
+            self._target_hwnd = 0
+            delay_ms = 160
+        elif target_kind == "window":
+            hwnd = int(target_value)
+            window_targets.focus_window(hwnd)
+            rect = window_targets.get_window_rect(hwnd)
+            if rect is not None:
+                screen = QGuiApplication.screenAt(rect.center())
+            screen = screen or QGuiApplication.primaryScreen()
+            self._mode = "target_window"
+            self._target_hwnd = hwnd
+            delay_ms = 260
+        else:
+            self.start("region", parent=parent)
+            return
+        if screen is None:
+            self.failed.emit(t("No screen is available for capture."))
+            return
+        self._screen = screen
+        self._speak_next = False
+        self._begin_capture_delay(parent, delay_ms=delay_ms)
+
+    def _begin_capture_delay(self, parent=None, delay_ms: int = 160):
         self._capture_owner = parent or self._owner
         owner = self._capture_owner
         if owner is not None and owner.isVisible():
@@ -1135,7 +1211,28 @@ class ScreenshotController(QWidget):
             except Exception:
                 logging.getLogger("wordarc.screenshot").exception(
                     "capture helper could not hide")
+        self._capture_timer.setInterval(delay_ms)
         self._capture_timer.start()
+
+    def _window_rect_on_screen(self, hwnd: int):
+        """Convert a Win32 physical window rect to self._screen-local logical rect."""
+        phys = window_targets.get_window_rect(hwnd)
+        if phys is None:
+            return None
+        origin = self._screen.geometry().topLeft()
+        raw_dpr = self._screen.devicePixelRatio()
+        scale = float(raw_dpr) if isinstance(raw_dpr, (int, float)) and raw_dpr > 0 else 1.0
+        window = QRect(
+            round((phys.left() - origin.x()) / scale),
+            round((phys.top() - origin.y()) / scale),
+            max(0, round(phys.width() / scale)),
+            max(0, round(phys.height() / scale)),
+        )
+        window = window.intersected(
+            QRect(QPoint(0, 0), self._screen.geometry().size()))
+        if window.width() < 2 or window.height() < 2:
+            return None
+        return window
 
     def _active_window_rect(self):
         """The foreground window's geometry, in screen-local coordinates."""
@@ -1148,8 +1245,14 @@ class ScreenshotController(QWidget):
         if not ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
             return None
         origin = self._screen.geometry().topLeft()
-        window = QRect(rect.left - origin.x(), rect.top - origin.y(),
-                       rect.right - rect.left, rect.bottom - rect.top)
+        raw_dpr = self._screen.devicePixelRatio()
+        scale = float(raw_dpr) if isinstance(raw_dpr, (int, float)) and raw_dpr > 0 else 1.0
+        window = QRect(
+            round((rect.left - origin.x()) / scale),
+            round((rect.top - origin.y()) / scale),
+            max(0, round((rect.right - rect.left) / scale)),
+            max(0, round((rect.bottom - rect.top) / scale)),
+        )
         window = window.intersected(
             QRect(QPoint(0, 0), self._screen.geometry().size()))
         if window.width() < 2 or window.height() < 2:
@@ -1178,6 +1281,11 @@ class ScreenshotController(QWidget):
                 if selection is None:
                     raise OSError(
                         t("No active window is available for capture."))
+            elif self._mode == "target_window" and self._target_hwnd:
+                selection = self._window_rect_on_screen(self._target_hwnd)
+                if selection is None:
+                    raise OSError(
+                        t("Selected window is no longer visible."))
             for screen, pixmap in captures:
                 overlay = RegionOverlay(screen, pixmap, selection)
                 self._overlays.append(overlay)
@@ -1188,6 +1296,7 @@ class ScreenshotController(QWidget):
                 overlay.ocr_requested.connect(self._on_overlay_ocr)
                 overlay.speak_requested.connect(self._on_overlay_speak)
                 overlay.translate_requested.connect(self._on_overlay_translate)
+                overlay.record_requested.connect(self._on_overlay_record)
                 overlay.cancelled.connect(self._cancel_overlay)
                 if screen is self._screen or self._overlay is None:
                     self._overlay = overlay
@@ -1236,8 +1345,10 @@ class ScreenshotController(QWidget):
             self._restore_owner()
         else:
             # The toolbar's Read button keeps working from the tray: drop
-            # the hidden window without bringing it back to the front.
+            # the hidden window without bringing it back to the front, while
+            # still restoring capture helpers such as the break reminder.
             self._hidden_owner = None
+            self._restore_helpers()
 
         language = ""
         try:
@@ -1265,6 +1376,12 @@ class ScreenshotController(QWidget):
         self._restore_owner()
         self.translate_started.emit()
         self._enqueue_ocr(("translate", image, ""))
+
+    def _on_overlay_record(self, rect):
+        self._close_overlay()
+        self._hidden_owner = None
+        self._restore_helpers()
+        self.record_region_requested.emit(rect)
 
     def _enqueue_ocr(self, request):
         """Run an OCR request now, or queue it behind the busy worker.
@@ -1395,12 +1512,7 @@ class ScreenshotController(QWidget):
             window.close()
             window.deleteLater()
 
-    def _restore_owner(self, *_):
-        owner, self._hidden_owner = self._hidden_owner, None
-        if owner is not None:
-            owner.show()
-            owner.raise_()
-            owner.activateWindow()
+    def _restore_helpers(self):
         states, self._helper_states = self._helper_states, []
         for helper, was_visible in states:
             try:
@@ -1408,6 +1520,14 @@ class ScreenshotController(QWidget):
             except Exception:
                 logging.getLogger("wordarc.screenshot").exception(
                     "capture helper could not restore")
+
+    def _restore_owner(self, *_):
+        owner, self._hidden_owner = self._hidden_owner, None
+        if owner is not None:
+            owner.show()
+            owner.raise_()
+            owner.activateWindow()
+        self._restore_helpers()
 
     def _queue_save_preferences(self, directory, image_format):
         self._pending_save_preferences = (directory, image_format)

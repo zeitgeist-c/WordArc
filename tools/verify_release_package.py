@@ -158,9 +158,9 @@ def main():
         assert reader.extract(key) == (root / 'assets' / 'brand' / asset).read_bytes(), 'changed brand asset'
     assert "set_recording_state" in list(constants(archive.extract("settings_ui")))
     assert "PanelTabs" in list(constants(archive.extract("settings_ui"))), "old workspace layout bundled"
-    for name in ("settings_ui", "screenshot_capture", "screenshot_editor", "ocr", "update", "theme", "worker", "localspeech", "livespeech", "cuda_runtime", "cuda_libs", "faster_whisper", "vulkan_speech", "local_stt_diagnostic"):
+    for name in ("settings_ui", "screenshot_capture", "screenshot_editor", "ocr", "update", "theme", "worker", "localspeech", "livespeech", "cuda_runtime", "cuda_libs", "faster_whisper", "vulkan_speech", "local_stt_diagnostic", "audio_recorder", "screen_recorder", "window_targets"):
         assert name in archive.toc, f"missing bundled module: {name}"
-    for name in ("brand", "break_reminder", "brand_migration", "hotkey", "paste", "settings_ui", "screenshot_capture", "screenshot_editor", "ocr", "update", "update_diagnostic", "overlay", "localspeech", "livespeech", "vulkan_speech", "vulkan_runtime", "config", "i18n", "cuda_recovery", "cuda_runtime", "cuda_libs", "local_stt_diagnostic"):
+    for name in ("brand", "break_reminder", "brand_migration", "hotkey", "paste", "settings_ui", "screenshot_capture", "screenshot_editor", "ocr", "update", "update_diagnostic", "overlay", "localspeech", "livespeech", "vulkan_speech", "vulkan_runtime", "config", "i18n", "cuda_recovery", "cuda_runtime", "cuda_libs", "local_stt_diagnostic", "audio_recorder", "screen_recorder", "window_targets"):
         source = compile((root / (name + '.py')).read_bytes(), name + '.py', 'exec', dont_inherit=True)
         # Code equality compares bytecode/constants recursively. marshal bytes
         # also encode incidental string interning/shared-reference identities,

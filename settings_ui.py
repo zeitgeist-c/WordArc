@@ -1,5 +1,6 @@
 """Settings window."""
 
+import copy
 from datetime import datetime
 import os
 import logging
@@ -26,6 +27,7 @@ from PyQt6.QtWidgets import (
 import api
 import asset_cache
 import audio
+import audio_recorder
 import config as cfg
 import cuda_libs
 import filetranscribe
@@ -36,10 +38,12 @@ import localspeech
 import overlay
 import break_reminder
 import meeting
+import screen_recorder
 import sounds
 import startup
 import theme
 import tts_ema
+import window_targets
 from screenshot_capture import default_save_folder
 from brand import BRAND, brand_icon
 import vulkan_runtime
@@ -104,6 +108,15 @@ def _nav_icon(page_id, color=None):
             '<polygon points="4 10 8.5 10 13 6 13 18 8.5 14 4 14"/>'
             '<path d="M16.5 9a4.2 4.2 0 0 1 0 6"/>'
             '<path d="M19 6.5a7.8 7.8 0 0 1 0 11"/>'
+        ),
+        "audio_record": (
+            '<circle cx="12" cy="12" r="8"/>'
+            '<path d="M8.5 12v0M10.8 9.5v5M13.2 8v8M15.5 10.5v3"/>'
+        ),
+        "screen_record": (
+            '<rect x="3" y="4.5" width="18" height="13" rx="2"/>'
+            '<path d="M8 20.5h8M12 17.5v3"/>'
+            '<circle cx="12" cy="11" r="2.6"/>'
         ),
         "screenshot": (
             '<path d="M4 9V6a2 2 0 0 1 2-2h3"/>'
@@ -354,6 +367,99 @@ class PanelTabs(QTabWidget):
         widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         scroll.setWidget(widget)
         return self.addTab(scroll, t(title))
+
+
+class _NavGroupDelegate(QStyledItemDelegate):
+    """Draw compact section group headers above designated left-rail items."""
+
+    GROUP_ROLE = Qt.ItemDataRole.UserRole + 1
+    HEADER_HEIGHT = 24
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        group = index.data(self.GROUP_ROLE)
+        if group:
+            size = QSize(size.width(), size.height() + self.HEADER_HEIGHT)
+        return size
+
+    def paint(self, painter, option, index):
+        group = index.data(self.GROUP_ROLE)
+        if not group:
+            super().paint(painter, option, index)
+            return
+        pal = theme.palette()
+        painter.save()
+        if index.row() > 0:
+            painter.setPen(QColor(pal.border))
+            y_sep = option.rect.top() + 4
+            painter.drawLine(option.rect.left() + 8, y_sep, option.rect.right() - 8, y_sep)
+        font = QFont(option.font)
+        font.setPointSize(max(8, font.pointSize() - 2))
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor(pal.muted))
+        label_rect = QRect(
+            option.rect.left() + 10,
+            option.rect.top() + (7 if index.row() > 0 else 4),
+            max(0, option.rect.width() - 20),
+            self.HEADER_HEIGHT - 6,
+        )
+        painter.drawText(label_rect, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), str(group).upper())
+        painter.restore()
+
+        shifted = QStyleOptionViewItem(option)
+        shifted.rect = option.rect.adjusted(0, self.HEADER_HEIGHT, 0, 0)
+        super().paint(painter, shifted, index)
+
+
+class SettingsDrawer(QFrame):
+    """Collapsible right-side contextual settings drawer for a tool page."""
+
+    closed = pyqtSignal()
+
+    def __init__(self, title, cards, parent=None):
+        super().__init__(parent)
+        self.setObjectName("settingsDrawer")
+        self.setMinimumWidth(240)
+        self.setMaximumWidth(365)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(8)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(8)
+        heading = QLabel(title)
+        heading.setObjectName("drawerTitle")
+        heading.setWordWrap(True)
+        head.addWidget(heading, 1)
+        close_btn = QPushButton("×")
+        close_btn.setObjectName("drawerCloseButton")
+        close_btn.setFixedSize(28, 28)
+        close_btn.setToolTip(t("Close"))
+        close_btn.clicked.connect(self._close)
+        head.addWidget(close_btn)
+        root.addLayout(head)
+
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = SettingsWindow._column(cards)
+        body.setMinimumWidth(0)
+        body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        for card in cards:
+            card.setMinimumWidth(0)
+            card.setSizePolicy(QSizePolicy.Policy.Ignored, card.sizePolicy().verticalPolicy())
+        scroll.setWidget(body)
+        root.addWidget(scroll, 1)
+        self.hide()
+
+    def _close(self):
+        self.hide()
+        self.closed.emit()
 
 
 class SaveBanner(QFrame):
@@ -1173,7 +1279,17 @@ class SettingsWindow(QDialog):
     recording_requested = pyqtSignal(str)
     screenshot_requested = pyqtSignal(str)
     screenshot_speak_requested = pyqtSignal(str)
+    screenshot_target_requested = pyqtSignal(str, int)
     screenshot_failed = pyqtSignal(str)
+    audio_record_requested = pyqtSignal(dict)
+    audio_record_pause_requested = pyqtSignal()
+    audio_record_stop_requested = pyqtSignal()
+    audio_record_cancel_requested = pyqtSignal()
+    screen_record_requested = pyqtSignal(dict)
+    screen_record_pause_requested = pyqtSignal()
+    screen_record_stop_requested = pyqtSignal()
+    screen_record_cancel_requested = pyqtSignal()
+    screen_record_region_pick_requested = pyqtSignal()
     cancel_requested = pyqtSignal(str)
     applied = pyqtSignal()
     language_changed = pyqtSignal()
@@ -1193,9 +1309,11 @@ class SettingsWindow(QDialog):
     _vulkan_selected = pyqtSignal(str)
 
     def __init__(self, conf, launch_command, meeting_command=None,
-                 meetings=None, parent=None):
+                 meetings=None, parent=None, tts=None):
         super().__init__(parent)
         self.conf = conf
+        self._shared_tts = tts
+        self._owns_tts = tts is None
         if not hasattr(conf, '_cuda_recovery'):
             from cuda_recovery import CudaRecovery
             self.cuda_recovery = CudaRecovery(conf)
@@ -1228,7 +1346,7 @@ class SettingsWindow(QDialog):
         self._usage_timer = QTimer(self)
         self._usage_timer.timeout.connect(self._on_usage_tick)
         self.setObjectName("settingsRoot")
-        self.setWindowTitle(t("WordArc Settings"))
+        self.setWindowTitle(t("WordArc"))
         self.setWindowIcon(brand_icon())
         self.resize(1040, 760)
         # Small screens must be able to shrink the window: the floor sits
@@ -1344,8 +1462,7 @@ class SettingsWindow(QDialog):
             box.toggled.connect(self._refresh_cleanup_all)
         self.navigate_to("dictation")
 
-    # Stable tool pages in rail order. Appending a page needs no other
-    # layout change; navigate with current_page()/navigate_to(), never rows.
+    # Stable tool pages in rail order (Maket A grouped navigation).
     TOOL_PAGES = [
         ("dictation", "Dictation",
          "Record, transcribe and paste spoken text."),
@@ -1355,36 +1472,41 @@ class SettingsWindow(QDialog):
          "Transcribe an existing recording."),
         ("speak", "Speak",
          "Read Turkish text aloud with a small local voice."),
+        ("audio_record", "Audio recording",
+         "Record microphone or system audio directly to a file."),
+        ("screen_record", "Screen recording",
+         "Record a screen, dual screens, window, browser tab or area."),
         ("screenshot", "Screenshot",
          "Capture a region, write on it, then copy or save it."),
         ("settings", "Settings",
          "Models, language, startup and appearance."),
     ]
+    NAV_GROUPS = {
+        "dictation": "Writing & Voice",
+        "audio_record": "Record & Screen",
+        "settings": "System",
+    }
     # Old logical page ids keep working: aliases point at the page (and the
     # settings section) that absorbed them.
     PAGE_ALIASES = {"history": "dictation", "minutes": "meeting",
                     "shared_ai": "settings", "application": "settings"}
-    # Stable settings sections in list order. The first four hold settings
-    # shared by several tools; each tool also owns one section with its
-    # rarely-touched cards, so the tool pages stay lean.
+    # Streamlined global settings sections (tool-specific cards live in each
+    # tool's right-hand SettingsDrawer).
     SETTINGS_SECTIONS = [
         ("audio_models", "Audio and models"),
         ("text_rules", "Text and terms"),
         ("api_keys", "API keys"),
+        ("shortcuts", "Shortcuts"),
         ("application", "Application"),
-        ("dictation", "Dictation"),
-        ("meeting", "Meeting"),
-        ("audio_file", "Audio file"),
-        ("speak", "Speak"),
-        ("screenshot", "Screenshot"),
     ]
-    # Each tool page header links to the section holding that tool's own
-    # settings: one entry per tool, straight where it points.
+    # Each tool page header toggles that tool's contextual SettingsDrawer.
     PAGE_SETTINGS = {
         "dictation": ("dictation", "Dictation settings"),
         "meeting": ("meeting", "Meeting settings"),
         "audio_file": ("audio_file", "Audio file settings"),
         "speak": ("speak", "Speak settings"),
+        "audio_record": ("audio_record", "Audio recording settings"),
+        "screen_record": ("screen_record", "Screen recording settings"),
         "screenshot": ("screenshot", "Screenshot settings"),
     }
     SECTION_ALIASES = {"shared_ai": "audio_models",
@@ -1392,39 +1514,66 @@ class SettingsWindow(QDialog):
 
     def _build_navigation(self):
         self._shared_ai_labels = []
+        self._drawers = {}
+        self._drawer_buttons = {}
         icon_color = theme.palette().text
         icons = {
             page_id: _nav_icon(page_id, icon_color)
             for page_id, _title, _description in self.TOOL_PAGES
         }
         builders = {
-            "dictation": (self._dictation_tab, True),
-            "meeting": (self._meeting_tab, True),
-            "audio_file": (self._file_tab, True),
+            "dictation": (self._dictation_tab, False),
+            "meeting": (self._meeting_tab, False),
+            "audio_file": (self._file_tab, False),
             "speak": (self._speak_tab, False),
-            "screenshot": (self._screenshot_tab, True),
-            "settings": (self._settings_page, True),
+            "audio_record": (self._audio_record_tab, False),
+            "screen_record": (self._screen_record_tab, False),
+            "screenshot": (self._screenshot_tab, False),
+        }
+        drawer_builders = {
+            "dictation": self._dictation_section_cards,
+            "meeting": self._meeting_section_cards,
+            "audio_file": lambda: self._audio_file_section_cards() + [self._file_rules_card()],
+            "speak": self._speak_section_cards,
+            "audio_record": self._audio_record_settings_cards,
+            "screen_record": self._screen_record_settings_cards,
+            "screenshot": self._screenshot_section_cards,
         }
         self.nav = QListWidget()
         self.nav.setObjectName("navRail")
+        self.nav.setItemDelegate(_NavGroupDelegate(self.nav))
         self.pages = QStackedWidget()
         self._page_index = {}
         self._rail_icons = icons
         for page_id, title, description in self.TOOL_PAGES:
             entry = QListWidgetItem(icons[page_id], t(title))
             entry.setData(Qt.ItemDataRole.UserRole, page_id)
+            group_key = self.NAV_GROUPS.get(page_id)
+            if group_key:
+                entry.setData(_NavGroupDelegate.GROUP_ROLE, t(group_key))
             entry.setToolTip(t(description))
             self.nav.addItem(entry)
-            build, scroll = builders[page_id]
-            body = build()
-            wrapped, _scroller = self._wrap_page(
-                body, description, scroll, self.PAGE_SETTINGS.get(page_id))
+            if page_id == "settings":
+                body = self._settings_page()
+                wrapped, _scroller = self._wrap_page(body, description, True, None)
+            else:
+                build, scroll = builders[page_id]
+                body = build()
+                drawer_cards = drawer_builders[page_id]()
+                wrapped, _scroller = self._wrap_page(
+                    body, description, scroll,
+                    self.PAGE_SETTINGS.get(page_id),
+                    drawer_cards=drawer_cards,
+                    page_id=page_id,
+                )
             self._page_index[page_id] = self.pages.addWidget(wrapped)
         self.nav.setCurrentRow(0)
         self.nav.currentItemChanged.connect(self._on_nav_changed)
-        self.nav.setMaximumWidth(190)
+        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.nav.setMaximumWidth(250)
         self._nav_icon_size = self.nav.iconSize()
         self.nav.setMinimumWidth(self._rail_width(self.nav))
+        self._refresh_audio_devices()
         content = QWidget()
         self._nav_layout = QHBoxLayout(content)
         self._nav_layout.setContentsMargins(0, 0, 0, 0)
@@ -1556,13 +1705,9 @@ class SettingsWindow(QDialog):
         self.dictation_output.setPlainText(text)
         self._load_history()
 
-    def _wrap_page(self, page, description, scroll=True, settings=None):
-        """A tool page under its description, with its own settings entry.
-
-        settings is a (section_id, button_key) pair from PAGE_SETTINGS: the
-        one header button every tool page carries, opening that tool's own
-        settings section. The settings page itself passes nothing.
-        """
+    def _wrap_page(self, page, description, scroll=True, settings=None,
+                   drawer_cards=None, page_id=None):
+        """A tool page under its description, with a contextual settings drawer."""
         page.setObjectName("pageCard")
         page.setMinimumWidth(0)
         page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -1571,6 +1716,7 @@ class SettingsWindow(QDialog):
         layout = QVBoxLayout(container)
         layout.setContentsMargins(4, 14, 4, 8)
         layout.setSpacing(10)
+        drawer = None
         if settings is None:
             detail = QLabel(t(description))
             detail.setObjectName("pageDescription")
@@ -1588,12 +1734,21 @@ class SettingsWindow(QDialog):
             section_id, button_key = settings
             entry = QPushButton(t(button_key))
             entry.setObjectName("pageSettingsButton")
-            entry.clicked.connect(
-                lambda _checked=False, target=section_id:
-                self.navigate_to("settings", target))
+            if drawer_cards is not None and page_id:
+                drawer = SettingsDrawer(t(button_key), drawer_cards)
+                self._drawers[page_id] = drawer
+                self._drawer_buttons[page_id] = entry
+                entry.setCheckable(True)
+                entry.toggled.connect(drawer.setVisible)
+                drawer.closed.connect(lambda b=entry: b.setChecked(False))
+            else:
+                entry.clicked.connect(
+                    lambda _checked=False, target=section_id:
+                    self.navigate_to("settings", target))
             head_layout.addWidget(entry)
             layout.addWidget(head)
         scroller = None
+        main_widget = page
         if scroll:
             scroller = QScrollArea()
             scroller.setFrameShape(QFrame.Shape.NoFrame)
@@ -1602,9 +1757,30 @@ class SettingsWindow(QDialog):
                 Qt.ScrollBarPolicy.ScrollBarAlwaysOff
             )
             scroller.setWidget(page)
-            layout.addWidget(scroller, 1)
+            main_widget = scroller
+        if drawer is not None:
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(14)
+            row.addWidget(main_widget, 1)
+            row.addWidget(drawer)
+            layout.addLayout(row, 1)
+
+            def _sync_drawer_fit(_=None, c=container, m=main_widget, d=drawer, e=entry):
+                narrow = c.width() < 620 and e.isChecked()
+                m.setVisible(not narrow)
+                d.setMinimumWidth(0 if narrow else 240)
+                d.setMaximumWidth(16777215 if narrow else 365)
+
+            entry.toggled.connect(_sync_drawer_fit)
+            drawer.closed.connect(_sync_drawer_fit)
+            orig_resize = container.resizeEvent
+            def _on_resize(event, orig=orig_resize, fn=_sync_drawer_fit):
+                fn()
+                return orig(event)
+            container.resizeEvent = _on_resize
         else:
-            layout.addWidget(page, 1)
+            layout.addWidget(main_widget, 1)
         return container, scroller
 
     def _opening_size(self, avail_width, avail_height):
@@ -1669,14 +1845,28 @@ class SettingsWindow(QDialog):
             return
         self.setGeometry(x, y, rect.width(), height)
 
+    def open_tool_drawer(self, page_id, open_drawer=True):
+        """Navigate to a tool page and open or close its settings drawer."""
+        if not self.navigate_to(page_id):
+            return False
+        btn = getattr(self, "_drawer_buttons", {}).get(page_id)
+        drawer = getattr(self, "_drawers", {}).get(page_id)
+        if btn is not None:
+            btn.setChecked(bool(open_drawer))
+        elif drawer is not None:
+            drawer.setVisible(bool(open_drawer))
+        return True
+
     def navigate_to(self, page_id, section=None):
-        """Open a tool page, optionally at one settings section.
+        """Open a tool page, optionally at one settings section or drawer.
 
         Old logical ids keep working: "history" lands on dictation,
         "minutes" on meeting, "shared_ai"/"application" on the matching
-        settings section.
+        settings section, and tool sections open that tool's SettingsDrawer.
         """
         target = self.PAGE_ALIASES.get(page_id, page_id)
+        if target == "settings" and section in getattr(self, "_drawers", {}):
+            return self.open_tool_drawer(section, True)
         if target not in self._page_index:
             return False
         for row in range(self.nav.count()):
@@ -1686,6 +1876,14 @@ class SettingsWindow(QDialog):
         if target == "settings":
             section_key = section or page_id
             self.select_section(self.SECTION_ALIASES.get(section_key, section_key))
+        elif section == "settings" and target in getattr(self, "_drawers", {}):
+            self.open_tool_drawer(target, True)
+        elif target in getattr(self, "_drawers", {}):
+            btn = getattr(self, "_drawer_buttons", {}).get(target)
+            drawer = self._drawers[target]
+            if btn is not None:
+                btn.setChecked(False)
+            drawer.setVisible(False)
         return True
 
     def select_section(self, section_id):
@@ -2776,16 +2974,9 @@ class SettingsWindow(QDialog):
         self.models_label.setObjectName("muted")
         self.models_label.setWordWrap(True)
         orr_body.addWidget(self.models_label)
-
-        cleanup_intro = QLabel(t(
-            "System instruction shared by dictation and optional meeting cleanup."
-        ))
-        cleanup_intro.setObjectName("muted")
-        cleanup_intro.setWordWrap(True)
-        orr_body.addWidget(cleanup_intro)
         self.cleanup_prompt = QPlainTextEdit()
         self.cleanup_prompt.setMinimumHeight(180)
-        orr_body.addWidget(self.cleanup_prompt)
+        self.cleanup_prompt.hide()
         return orr
 
     def _cleanup_rules_card(self):
@@ -2798,6 +2989,7 @@ class SettingsWindow(QDialog):
         reset_row = QHBoxLayout(holder)
         reset_row.addStretch(1)
         reset_row.addWidget(reset_cleanup)
+        self.cleanup_prompt.show()
         return self._card("Cleanup rules", [
             self._editor(self.cleanup_prompt, 180), holder,
         ])
@@ -2844,7 +3036,10 @@ class SettingsWindow(QDialog):
             "Sound", "Your microphone plus whatever comes out of your speakers.")
         self.meeting_mic = FitsOnScreenCombo()
         self.meeting_mic.setProperty("searchable", True)
-        body.addWidget(self._label_row("Microphone", self.meeting_mic))
+        meeting_mic_reload = QPushButton(t("Reload"))
+        meeting_mic_reload.clicked.connect(self._refresh_audio_devices)
+        body.addWidget(self._label_row(
+            "Microphone", self._row(self.meeting_mic, meeting_mic_reload)))
 
         self.meeting_system = FitsOnScreenCombo()
         self.meeting_system.setProperty("searchable", True)
@@ -2852,8 +3047,6 @@ class SettingsWindow(QDialog):
         for name, desc in audio.list_monitors():
             self.meeting_system.addItem(desc, name)
         body.addWidget(self._label_row("Meeting audio source", self.meeting_system))
-
-        self._refresh_audio_devices()
 
         note = QLabel(t(
             "Wear headphones if you can. Through speakers your microphone hears "
@@ -2991,18 +3184,41 @@ class SettingsWindow(QDialog):
         if hasattr(self, 'local_stt_device'):
             self.local_stt_device.setCurrentIndex(self.local_stt_device.findData('cpu'))
 
-    def _settings_page(self):
-        """Settings page: a stable section list, one section on screen.
+    def _shortcuts_overview_card(self):
+        """Unified shortcut summary with one-click jump to each tool's drawer."""
+        card, body = self._section_card(
+            "Global shortcuts",
+            "All active keyboard shortcuts across WordArc tools.",
+        )
+        self._shortcut_summary_labels = {}
+        rows = (
+            ("dictation", "Dictation"),
+            ("meeting", "Meeting"),
+            ("screenshot", "Screenshot"),
+            ("audio_record", "Audio recording"),
+            ("screen_record", "Screen recording"),
+            ("speak_read", "Reading aloud"),
+            ("speak_stop", "Stop reading"),
+        )
+        for key, label in rows:
+            val = QLabel("")
+            val.setObjectName("muted")
+            btn = QPushButton(t("Edit"))
+            page_target = "speak" if key.startswith("speak_") else key
+            btn.clicked.connect(
+                lambda _=False, p=page_target: self.open_tool_drawer(p, True))
+            self._shortcut_summary_labels[key] = val
+            body.addWidget(self._label_row(label, self._row(val, btn)))
+        return card
 
-        Sections are composed from the card builders in place; nothing is
-        moved afterwards, so every widget the window keeps survives.
-        """
+    def _settings_page(self):
+        """Settings page: 5 shared sections (tool settings live in drawers)."""
         keys = self._api_keys_card()
         stt, download_panel = self._speech_card()
         orr = self._cleanup_master_card()
         rules = self._cleanup_rules_card()
-        file_rules = self._file_rules_card()
         glossary = self._glossary_card()
+        shortcuts_card = self._shortcuts_overview_card()
         general = self._general_cards()
 
         self.model_setup = self._book([
@@ -3011,23 +3227,15 @@ class SettingsWindow(QDialog):
         self.model_setup.tabBar().setAutoHide(True)
         self.model_setup.setTabVisible(1, False)
 
-        # Audio/model and text sections fit side by side at desktop sizes
-        # (the desktop-forms test pins this); the tall tool sections stay
-        # one scrolling column instead of collapsing behind generic tabs,
-        # which would hide settings instead of showing them.
-        tall = ("application", "dictation", "meeting")
+        tall = ("application", "shortcuts")
         bodies = {
             "audio_models": [Workspace(self.model_setup,
                                        self._column([orr]))],
             "text_rules": [Workspace(self._column([rules]),
                                      self._column([glossary]))],
             "api_keys": [keys],
+            "shortcuts": [shortcuts_card],
             "application": general,
-            "dictation": self._dictation_section_cards(),
-            "meeting": self._meeting_section_cards(),
-            "audio_file": self._audio_file_section_cards() + [file_rules],
-            "speak": self._speak_section_cards(),
-            "screenshot": self._screenshot_section_cards(),
         }
         self.settings_section_list = QListWidget()
         self.settings_section_list.setObjectName("settingsSectionList")
@@ -3242,9 +3450,6 @@ class SettingsWindow(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setSpacing(14)
-        intro = QLabel(t("Read Turkish text aloud with a small local voice."))
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
 
         text_card, body = self._section_card(
             "Text to read", "The Turkish text to read aloud.")
@@ -3322,10 +3527,12 @@ class SettingsWindow(QDialog):
         footer.addWidget(self.speak_status, 1)
         layout.addLayout(footer)
 
-        self.tts = tts_ema.TtsWorker()
+        self.tts = self._shared_tts or tts_ema.TtsWorker()
         self.tts.progress.connect(self.speak_status.setText)
         self.tts.finished.connect(self._on_speak_done)
         self.tts.failed.connect(self._on_speak_failed)
+        if self.tts.busy:
+            self.speak_stop.setEnabled(True)
         self._load_speak_recent()
         return page
 
@@ -3484,43 +3691,577 @@ class SettingsWindow(QDialog):
         if target.is_file():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
 
-    def _screenshot_tab(self):
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setSpacing(14)
-        intro = QLabel(t("Capture a region, write on it, then copy or save it."))
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
+    def _audio_record_tab(self):
+        """Standalone audio recorder: source, format, controls, recent files."""
+        self.audio_rec_status = QLabel(t("Ready"))
+        self.audio_rec_status.setObjectName("recordStatus")
+        self.audio_rec_status.setWordWrap(True)
 
-        capture, body = self._section_card(
-            "Capture", "Select a region or capture the active screen.")
+        self.audio_rec_start_btn = QPushButton(t("Start recording"))
+        self.audio_rec_start_btn.setObjectName("primaryButton")
+        self.audio_rec_start_btn.clicked.connect(self._request_audio_record)
+        self.audio_rec_pause_btn = QPushButton(t("Pause"))
+        self.audio_rec_pause_btn.clicked.connect(self.audio_record_pause_requested.emit)
+        self.audio_rec_pause_btn.hide()
+        self.audio_rec_cancel_btn = QPushButton(t("Cancel"))
+        self.audio_rec_cancel_btn.clicked.connect(self.audio_record_cancel_requested.emit)
+        self.audio_rec_cancel_btn.hide()
+
+        self.audio_rec_source = FitsOnScreenCombo()
+        for label, value in (
+            ("Microphone", "mic"),
+            ("System audio", "system"),
+            ("Microphone and system", "both"),
+        ):
+            self.audio_rec_source.addItem(t(label), value)
+
+        self.audio_rec_format = FitsOnScreenCombo()
+        for value in ("wav", "mp3", "opus"):
+            self.audio_rec_format.addItem(value.upper(), value)
+
+        self.audio_rec_mic = FitsOnScreenCombo()
+        self.audio_rec_mic.setProperty("searchable", True)
+        self.audio_rec_system = FitsOnScreenCombo()
+        self.audio_rec_system.setProperty("searchable", True)
+        reload_devs = QPushButton(t("Reload"))
+        reload_devs.clicked.connect(self._refresh_audio_devices)
+
+        self.audio_rec_shortcut_status = QLabel("")
+        self.audio_rec_shortcut_status.setObjectName("muted")
+        self.audio_rec_shortcut_status.setWordWrap(True)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addWidget(self.audio_rec_start_btn, 1)
+        btn_row.addWidget(self.audio_rec_pause_btn)
+        btn_row.addWidget(self.audio_rec_cancel_btn)
+        btn_holder = QWidget()
+        btn_holder.setLayout(btn_row)
+
+        controls = self._card("Audio recording", [
+            self.audio_rec_status,
+            btn_holder,
+            ("Source", self.audio_rec_source),
+            ("Format", self.audio_rec_format),
+            ("Microphone", self._row(self.audio_rec_mic, reload_devs)),
+            ("System audio", self.audio_rec_system),
+            self.audio_rec_shortcut_status,
+        ])
+
+        self.audio_rec_list = EmptyListWidget(t("No audio recordings yet."))
+        self.audio_rec_list.setMinimumHeight(200)
+        self.audio_rec_list.itemDoubleClicked.connect(self._open_audio_rec)
+        play_btn = QPushButton(t("Open"))
+        play_btn.clicked.connect(self._open_audio_rec)
+        transcribe_btn = QPushButton(t("Transcribe"))
+        transcribe_btn.setObjectName("accentButton")
+        transcribe_btn.clicked.connect(self._transcribe_audio_rec)
+        folder_btn = QPushButton(t("Open the folder"))
+        folder_btn.clicked.connect(self._open_audio_rec_folder)
+        del_btn = QPushButton(t("Delete selected"))
+        del_btn.setObjectName("dangerButton")
+        del_btn.clicked.connect(self._delete_audio_rec)
+        rel_btn = QPushButton(t("Reload"))
+        rel_btn.clicked.connect(self._load_audio_recordings)
+
+        recent = self._card("Recordings", [
+            self.audio_rec_list,
+            self._button_grid(play_btn, transcribe_btn, folder_btn, del_btn, rel_btn, single_below=330),
+        ])
+        recent.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        self._load_audio_recordings()
+        return Workspace(self._column([controls]), self._column([recent]))
+
+    def _audio_record_settings_cards(self):
+        self.audio_rec_dir = QLineEdit()
+        browse = QPushButton(t("Choose folder…"))
+        browse.clicked.connect(self._choose_audio_rec_directory)
+        self.audio_record_shortcut = self._shortcut_box()
+        card = self._card("Audio recording settings", [
+            ("Save folder", self._row(self.audio_rec_dir, browse)),
+            ("Shortcut", self.audio_record_shortcut),
+        ])
+        return [card]
+
+    def _choose_audio_rec_directory(self):
+        current = self.audio_rec_dir.text().strip() or str(audio_recorder.default_audio_dir(self.conf))
+        folder = QFileDialog.getExistingDirectory(self, t("Choose audio folder"), current)
+        if folder:
+            self.audio_rec_dir.setText(folder)
+
+    def _request_audio_record(self):
+        state = getattr(self, "_audio_rec_state", "idle")
+        if state in ("recording", "paused"):
+            self.audio_record_stop_requested.emit()
+            return
+        if not self._save(quiet=True):
+            return
+        self.audio_record_requested.emit({
+            "source": self.audio_rec_source.currentData() or "mic",
+            "format": self.audio_rec_format.currentData() or "wav",
+            "mic_target": self.audio_rec_mic.currentData() or "",
+            "system_target": self.audio_rec_system.currentData() or "",
+            "output_dir": self.audio_rec_dir.text().strip(),
+        })
+
+    def set_audio_recording_state(self, state, message="", paused=False):
+        self._audio_rec_state = state
+        active = state in ("recording", "paused")
+        self.audio_rec_start_btn.setText(t("Stop recording") if active else t("Start recording"))
+        self.audio_rec_pause_btn.setVisible(active)
+        self.audio_rec_pause_btn.setText(t("Resume") if paused else t("Pause"))
+        self.audio_rec_cancel_btn.setVisible(active)
+        self.audio_rec_status.setText(message or (t("Paused") if paused else t("Recording…") if active else t("Ready")))
+        if not active:
+            self._load_audio_recordings()
+
+    def _load_audio_recordings(self):
+        if not hasattr(self, "audio_rec_list"):
+            return
+        self.audio_rec_list.clear()
+        custom = self.audio_rec_dir.text().strip() if hasattr(self, "audio_rec_dir") else self.conf.get("audio_record_directory", "")
+        for row in audio_recorder.list_recordings(custom or None):
+            kb = max(1, round(row["size"] / 1024))
+            item = QListWidgetItem(f"{row['name']} · {kb} KB")
+            item.setData(Qt.ItemDataRole.UserRole, row["path"])
+            self.audio_rec_list.addItem(item)
+
+    def _selected_audio_rec_path(self):
+        item = self.audio_rec_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else ""
+
+    def _open_audio_rec(self, *_):
+        path = self._selected_audio_rec_path()
+        if path and os.path.isfile(path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _transcribe_audio_rec(self):
+        path = self._selected_audio_rec_path()
+        if not path or not os.path.isfile(path):
+            return
+        self.file_path = path
+        self.file_label.setText(os.path.basename(path))
+        self.navigate_to("audio_file")
+
+    def _open_audio_rec_folder(self):
+        custom = self.audio_rec_dir.text().strip() if hasattr(self, "audio_rec_dir") else ""
+        folder = custom or str(audio_recorder.default_audio_dir(self.conf))
+        os.makedirs(folder, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def _delete_audio_rec(self):
+        path = self._selected_audio_rec_path()
+        if not path:
+            return
+        try:
+            os.unlink(path)
+        except OSError as exc:
+            warn_box(self, t("Error"), str(exc))
+        self._load_audio_recordings()
+
+    def _screen_record_tab(self):
+        """Five-mode screen recorder: single, dual, window, browser tab, area."""
+        self._screen_rec_mode = "screen"
+        self._screen_rec_region = None
+        self.screen_rec_mode_buttons = {}
+
+        mode_specs = (
+            ("screen", "Single screen"),
+            ("dual_screen", "Dual screen"),
+            ("window", "Window"),
+            ("tab", "Browser tab"),
+            ("region", "Custom area"),
+        )
+        mode_row = QWidget()
+        mode_grid = QGridLayout(mode_row)
+        mode_grid.setContentsMargins(0, 0, 0, 0)
+        mode_grid.setSpacing(6)
+        for idx, (mode_id, label) in enumerate(mode_specs):
+            btn = QPushButton(t(label))
+            btn.setObjectName("modePill")
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda _=False, m=mode_id: self._select_screen_mode(m))
+            self.screen_rec_mode_buttons[mode_id] = btn
+            mode_grid.addWidget(btn, idx // 3, idx % 3)
+
+        self.screen_rec_target_stack = QStackedWidget()
+        self._screen_rec_mode_index = {}
+
+        # 0: Single screen
+        self.screen_rec_monitor = FitsOnScreenCombo()
+        mon_reload = QPushButton(t("Reload"))
+        mon_reload.clicked.connect(lambda: self._refresh_screen_targets("screen"))
+        p_screen = self._column([self._label_row("Screen", self._row(self.screen_rec_monitor, mon_reload))])
+        self._screen_rec_mode_index["screen"] = self.screen_rec_target_stack.addWidget(p_screen)
+
+        # 1: Dual screen
+        self.screen_rec_dual_layout = FitsOnScreenCombo()
+        for label, value in (
+            ("Side by side", "side_by_side"),
+            ("Separate files", "separate"),
+            ("Picture in picture", "pip"),
+        ):
+            self.screen_rec_dual_layout.addItem(t(label), value)
+        self.screen_rec_dual_info = QLabel("")
+        self.screen_rec_dual_info.setObjectName("muted")
+        self.screen_rec_dual_info.setWordWrap(True)
+        dual_reload = QPushButton(t("Reload"))
+        dual_reload.clicked.connect(lambda: self._refresh_screen_targets("dual_screen"))
+        p_dual = self._column([
+            self._label_row("Dual layout", self._row(self.screen_rec_dual_layout, dual_reload)),
+            self.screen_rec_dual_info,
+        ])
+        self._screen_rec_mode_index["dual_screen"] = self.screen_rec_target_stack.addWidget(p_dual)
+
+        # 2: Window
+        self.screen_rec_window = FitsOnScreenCombo()
+        self.screen_rec_window.setProperty("searchable", True)
+        win_reload = QPushButton(t("Reload"))
+        win_reload.clicked.connect(lambda: self._refresh_screen_targets("window"))
+        p_win = self._column([self._label_row("Window", self._row(self.screen_rec_window, win_reload))])
+        self._screen_rec_mode_index["window"] = self.screen_rec_target_stack.addWidget(p_win)
+
+        # 3: Browser tab
+        self.screen_rec_tab = FitsOnScreenCombo()
+        self.screen_rec_tab.setProperty("searchable", True)
+        tab_reload = QPushButton(t("Reload"))
+        tab_reload.clicked.connect(lambda: self._refresh_screen_targets("tab"))
+        self.screen_record_crop_tab = QCheckBox(t("Crop browser toolbar (page only)"))
+        p_tab = self._column([
+            self._label_row("Browser tab", self._row(self.screen_rec_tab, tab_reload)),
+            self.screen_record_crop_tab,
+        ])
+        self._screen_rec_mode_index["tab"] = self.screen_rec_target_stack.addWidget(p_tab)
+
+        # 4: Custom region
+        self.screen_rec_pick_region = QPushButton(t("Select area on screen…"))
+        self.screen_rec_pick_region.clicked.connect(self.screen_record_region_pick_requested.emit)
+        self.screen_rec_region_label = QLabel(t("No area selected yet."))
+        self.screen_rec_region_label.setObjectName("muted")
+        self.screen_rec_region_label.setWordWrap(True)
+        p_region = self._column([self.screen_rec_pick_region, self.screen_rec_region_label])
+        self._screen_rec_mode_index["region"] = self.screen_rec_target_stack.addWidget(p_region)
+
+        self.screen_record_include_system = QCheckBox(t("Include system audio"))
+        self.screen_record_include_mic = QCheckBox(t("Include microphone"))
+        self.screen_record_fps = FitsOnScreenCombo()
+        for fps in screen_recorder.FPS_OPTIONS:
+            self.screen_record_fps.addItem(f"{fps} FPS", fps)
+
+        self.screen_rec_status = QLabel(t("Ready"))
+        self.screen_rec_status.setObjectName("recordStatus")
+        self.screen_rec_status.setWordWrap(True)
+        self.screen_rec_start_btn = QPushButton(t("Start recording"))
+        self.screen_rec_start_btn.setObjectName("primaryButton")
+        self.screen_rec_start_btn.clicked.connect(self._request_screen_record)
+        self.screen_rec_pause_btn = QPushButton(t("Pause"))
+        self.screen_rec_pause_btn.clicked.connect(self.screen_record_pause_requested.emit)
+        self.screen_rec_pause_btn.hide()
+        self.screen_rec_cancel_btn = QPushButton(t("Cancel"))
+        self.screen_rec_cancel_btn.clicked.connect(self.screen_record_cancel_requested.emit)
+        self.screen_rec_cancel_btn.hide()
+
+        self.screen_rec_shortcut_status = QLabel("")
+        self.screen_rec_shortcut_status.setObjectName("muted")
+        self.screen_rec_shortcut_status.setWordWrap(True)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addWidget(self.screen_rec_start_btn, 1)
+        btn_row.addWidget(self.screen_rec_pause_btn)
+        btn_row.addWidget(self.screen_rec_cancel_btn)
+        btn_holder = QWidget()
+        btn_holder.setLayout(btn_row)
+
+        mode_card = self._card("Capture mode", [
+            mode_row,
+            self.screen_rec_target_stack,
+        ])
+        control_card = self._card("Recording", [
+            self.screen_rec_status,
+            btn_holder,
+            self.screen_record_include_system,
+            self.screen_record_include_mic,
+            ("Frame rate", self.screen_record_fps),
+            self.screen_rec_shortcut_status,
+        ])
+
+        self.screen_rec_list = EmptyListWidget(t("No video recordings yet."))
+        self.screen_rec_list.setMinimumHeight(200)
+        self.screen_rec_list.itemDoubleClicked.connect(self._open_screen_rec)
+        open_btn = QPushButton(t("Open"))
+        open_btn.clicked.connect(self._open_screen_rec)
+        folder_btn = QPushButton(t("Open the folder"))
+        folder_btn.clicked.connect(self._open_screen_rec_folder)
+        del_btn = QPushButton(t("Delete selected"))
+        del_btn.setObjectName("dangerButton")
+        del_btn.clicked.connect(self._delete_screen_rec)
+        rel_btn = QPushButton(t("Reload"))
+        rel_btn.clicked.connect(self._load_screen_recordings)
+
+        recent = self._card("Recordings", [
+            self.screen_rec_list,
+            self._button_grid(open_btn, folder_btn, del_btn, rel_btn, single_below=330),
+        ])
+        recent.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        self._refresh_screen_targets("screen")
+        self._select_screen_mode("screen", refresh=False)
+        self._load_screen_recordings()
+        return Workspace(self._column([mode_card, control_card]), self._column([recent]))
+
+    def _screen_record_settings_cards(self):
+        self.screen_record_format = FitsOnScreenCombo()
+        for fmt in screen_recorder.VIDEO_FORMATS:
+            self.screen_record_format.addItem(fmt.upper(), fmt)
+        self.screen_record_cursor = QCheckBox(t("Show mouse cursor"))
+        self.screen_rec_dir = QLineEdit()
+        browse = QPushButton(t("Choose folder…"))
+        browse.clicked.connect(self._choose_screen_rec_directory)
+        self.screen_record_shortcut = self._shortcut_box()
+        card = self._card("Screen recording settings", [
+            ("Format", self.screen_record_format),
+            self.screen_record_cursor,
+            ("Save folder", self._row(self.screen_rec_dir, browse)),
+            ("Shortcut", self.screen_record_shortcut),
+        ])
+        return [card]
+
+    def _choose_screen_rec_directory(self):
+        current = self.screen_rec_dir.text().strip() or str(screen_recorder.default_video_dir(self.conf))
+        folder = QFileDialog.getExistingDirectory(self, t("Choose video folder"), current)
+        if folder:
+            self.screen_rec_dir.setText(folder)
+
+    def _select_screen_mode(self, mode_id, refresh=True):
+        if mode_id not in self._screen_rec_mode_index:
+            mode_id = "screen"
+        self._screen_rec_mode = mode_id
+        for key, btn in self.screen_rec_mode_buttons.items():
+            btn.setChecked(key == mode_id)
+        self.screen_rec_target_stack.setCurrentIndex(self._screen_rec_mode_index[mode_id])
+        if refresh and mode_id != "region":
+            self._refresh_screen_targets(mode_id)
+
+    def _refresh_screen_targets(self, mode_id=None):
+        mode_id = mode_id or getattr(self, "_screen_rec_mode", "screen")
+        if mode_id in ("screen", "dual_screen"):
+            monitors = window_targets.list_monitors()
+            prev = self.screen_rec_monitor.currentData()
+            self.screen_rec_monitor.clear()
+            for m in monitors:
+                primary = f" · {t('Primary')}" if m.is_primary else ""
+                self.screen_rec_monitor.addItem(f"{m.index + 1}. {m.name} ({m.width}×{m.height}){primary}", m.index)
+            if prev is not None and self.screen_rec_monitor.findData(prev) >= 0:
+                self._select_data(self.screen_rec_monitor, prev)
+            if len(monitors) >= 2:
+                self.screen_rec_dual_info.setText(
+                    t("Detected {count} screens: {first} + {second}",
+                      count=len(monitors), first=monitors[0].name, second=monitors[1].name)
+                )
+            else:
+                self.screen_rec_dual_info.setText(
+                    t("Only one screen is connected; dual mode will fall back to single screen.")
+                )
+        elif mode_id == "window":
+            prev = self.screen_rec_window.currentData()
+            self.screen_rec_window.clear()
+            for w in window_targets.list_windows():
+                proc = f" ({w.process_name})" if w.process_name else ""
+                self.screen_rec_window.addItem(f"{w.title[:60]}{proc}", w.hwnd)
+            if self.screen_rec_window.count() == 0:
+                self.screen_rec_window.addItem(t("No open windows found"), 0)
+            elif prev and self.screen_rec_window.findData(prev) >= 0:
+                self._select_data(self.screen_rec_window, prev)
+        elif mode_id == "tab":
+            prev = self.screen_rec_tab.currentData()
+            self.screen_rec_tab.clear()
+            for tab in window_targets.list_browser_tabs():
+                label = f"[{tab.browser_name}] {tab.tab_title[:65]}"
+                self.screen_rec_tab.addItem(label, (tab.hwnd, tab.tab_title, tab.viewport_rect))
+            if self.screen_rec_tab.count() == 0:
+                self.screen_rec_tab.addItem(t("No browser tabs found"), None)
+            elif prev is not None and self.screen_rec_tab.findData(prev) >= 0:
+                self._select_data(self.screen_rec_tab, prev)
+
+    def set_screen_record_region(self, rect):
+        self._screen_rec_region = rect
+        if rect is not None:
+            self.screen_rec_region_label.setText(
+                f"{rect.width()} × {rect.height()} @ ({rect.x()}, {rect.y()})"
+            )
+            self._select_screen_mode("region", refresh=False)
+
+    def _request_screen_record(self):
+        state = getattr(self, "_screen_rec_state", "idle")
+        if state in ("recording", "paused"):
+            self.screen_record_stop_requested.emit()
+            return
+        if state == "saving":
+            return
+        if not self._save(quiet=True):
+            return
+        mode = self._screen_rec_mode
+        if mode == "region" and self._screen_rec_region is None:
+            self.screen_record_region_pick_requested.emit()
+            return
+        tab_data = self.screen_rec_tab.currentData() if mode == "tab" else None
+        hwnd = 0
+        tab_title = ""
+        region_rect = self._screen_rec_region if mode == "region" else None
+        if mode == "window":
+            hwnd = int(self.screen_rec_window.currentData() or 0)
+        elif mode == "tab" and isinstance(tab_data, tuple):
+            hwnd, tab_title, viewport_rect = tab_data
+            if self.screen_record_crop_tab.isChecked() and viewport_rect is not None:
+                region_rect = viewport_rect
+        self.screen_record_requested.emit({
+            "mode": mode,
+            "monitor_index": int(self.screen_rec_monitor.currentData() or 0),
+            "dual_layout": self.screen_rec_dual_layout.currentData() or "side_by_side",
+            "hwnd": hwnd,
+            "tab_title": tab_title,
+            "crop_tab": self.screen_record_crop_tab.isChecked(),
+            "region_rect": region_rect,
+            "fps": int(self.screen_record_fps.currentData() or 30),
+            "output_format": self.screen_record_format.currentData() or "mp4",
+            "draw_cursor": self.screen_record_cursor.isChecked(),
+            "include_mic": self.screen_record_include_mic.isChecked(),
+            "include_system": self.screen_record_include_system.isChecked(),
+            "mic_target": self.conf.get("mic_target", ""),
+            "system_target": self.conf.get("meeting_system_target", ""),
+            "output_dir": self.screen_rec_dir.text().strip(),
+        })
+
+    def set_screen_recording_state(self, state, message="", paused=False):
+        self._screen_rec_state = state
+        active = state in ("recording", "paused")
+        saving = state == "saving"
+        self.screen_rec_start_btn.setEnabled(not saving)
+        self.screen_rec_start_btn.setText(
+            t("Saving…") if saving else t("Stop recording") if active else t("Start recording")
+        )
+        self.screen_rec_pause_btn.setVisible(active)
+        self.screen_rec_pause_btn.setText(t("Resume") if paused else t("Pause"))
+        self.screen_rec_cancel_btn.setVisible(active)
+        self.screen_rec_status.setText(
+            message or (t("Saving…") if saving else t("Paused") if paused else t("Recording…") if active else t("Ready"))
+        )
+        if state == "idle":
+            self._load_screen_recordings()
+
+    def _load_screen_recordings(self):
+        if not hasattr(self, "screen_rec_list"):
+            return
+        self.screen_rec_list.clear()
+        custom = self.screen_rec_dir.text().strip() if hasattr(self, "screen_rec_dir") else self.conf.get("screen_record_directory", "")
+        for row in screen_recorder.list_recordings(custom or None):
+            mb = max(0.1, row["size"] / (1024 * 1024))
+            item = QListWidgetItem(f"{row['name']} · {mb:.1f} MB")
+            item.setData(Qt.ItemDataRole.UserRole, row["path"])
+            self.screen_rec_list.addItem(item)
+
+    def _selected_screen_rec_path(self):
+        item = self.screen_rec_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else ""
+
+    def _open_screen_rec(self, *_):
+        path = self._selected_screen_rec_path()
+        if path and os.path.isfile(path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _open_screen_rec_folder(self):
+        custom = self.screen_rec_dir.text().strip() if hasattr(self, "screen_rec_dir") else ""
+        folder = custom or str(screen_recorder.default_video_dir(self.conf))
+        os.makedirs(folder, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def _delete_screen_rec(self):
+        path = self._selected_screen_rec_path()
+        if not path:
+            return
+        try:
+            os.unlink(path)
+        except OSError as exc:
+            warn_box(self, t("Error"), str(exc))
+        self._load_screen_recordings()
+
+    def _screenshot_tab(self):
+        """Compact screenshot & target capture workspace."""
         region = QPushButton(t("Select area…"))
         region.setObjectName("primaryButton")
         region.clicked.connect(
             lambda _checked=False: self.screenshot_requested.emit("region"))
+        record_area = QPushButton(t("Record area as video"))
+        record_area.clicked.connect(self.screen_record_region_pick_requested.emit)
         speak_capture = QPushButton(t("Convert to audio and read"))
         speak_capture.clicked.connect(
-            lambda _checked=False: self.screenshot_speak_requested.emit(
-                "region"))
+            lambda _checked=False: self.screenshot_speak_requested.emit("region"))
         full = QPushButton(t("Capture this screen"))
         full.clicked.connect(
             lambda _checked=False: self.screenshot_requested.emit("screen"))
         window = QPushButton(t("Capture active window"))
         window.clicked.connect(
             lambda _checked=False: self.screenshot_requested.emit("window"))
-        actions = self._button_grid(region, speak_capture, full, window)
-        body.addWidget(actions)
+        actions = self._button_grid(region, record_area, speak_capture, full, window)
+
         self.screenshot_shortcut = self._shortcut_box()
-        body.addWidget(self._label_row("Capture shortcut", self.screenshot_shortcut))
         self.screenshot_status = QLabel("")
         self.screenshot_status.setObjectName("muted")
         self.screenshot_status.setWordWrap(True)
         self.screenshot_status.hide()
         self.screenshot_failed.connect(self._show_screenshot_error)
-        body.addWidget(self.screenshot_status)
-        layout.addWidget(capture)
-        layout.addStretch(1)
-        return page
+
+        capture = self._card("Capture", [
+            actions,
+            ("Capture shortcut", self.screenshot_shortcut),
+            self.screenshot_status,
+        ])
+
+        self.screenshot_target_type = FitsOnScreenCombo()
+        self.screenshot_target_type.addItem(t("Open window"), "window")
+        self.screenshot_target_type.addItem(t("Screen"), "monitor")
+        self.screenshot_target_type.currentIndexChanged.connect(self._refresh_screenshot_targets)
+
+        self.screenshot_target_combo = FitsOnScreenCombo()
+        self.screenshot_target_combo.setProperty("searchable", True)
+        refresh_targets = QPushButton(t("Reload"))
+        refresh_targets.clicked.connect(self._refresh_screenshot_targets)
+        capture_target_btn = QPushButton(t("Capture selected"))
+        capture_target_btn.setObjectName("accentButton")
+        capture_target_btn.clicked.connect(self._request_screenshot_target)
+
+        picker = self._card("Specific screen or window", [
+            ("Target type", self.screenshot_target_type),
+            ("Target", self._row(self.screenshot_target_combo, refresh_targets)),
+            capture_target_btn,
+        ])
+        self._refresh_screenshot_targets()
+        return Workspace(self._column([capture]), self._column([picker]))
+
+    def _refresh_screenshot_targets(self, *_):
+        if not hasattr(self, "screenshot_target_combo"):
+            return
+        kind = self.screenshot_target_type.currentData() or "window"
+        self.screenshot_target_combo.clear()
+        if kind == "monitor":
+            for m in window_targets.list_monitors():
+                primary = f" · {t('Primary')}" if m.is_primary else ""
+                self.screenshot_target_combo.addItem(
+                    f"{m.index + 1}. {m.name} ({m.width}×{m.height}){primary}", m.index
+                )
+        else:
+            for w in window_targets.list_windows():
+                proc = f" ({w.process_name})" if w.process_name else ""
+                self.screenshot_target_combo.addItem(f"{w.title[:60]}{proc}", w.hwnd)
+            if self.screenshot_target_combo.count() == 0:
+                self.screenshot_target_combo.addItem(t("No open windows found"), 0)
+
+    def _request_screenshot_target(self):
+        kind = self.screenshot_target_type.currentData() or "window"
+        val = self.screenshot_target_combo.currentData()
+        if val is None or (kind == "window" and not val):
+            return
+        self.screenshot_target_requested.emit(kind, int(val))
 
     def _screenshot_section_cards(self):
         """Rarely-touched screenshot cards: folder and format.
@@ -3824,10 +4565,32 @@ class SettingsWindow(QDialog):
         self._select_data(self.break_corner, break_reminder.normalize_corner(
             conf.get("break_corner") or "bottom-right"))
 
+        self._select_data(self.audio_rec_source, conf.get("audio_record_source") or "mic")
+        self._select_data(self.audio_rec_format, conf.get("audio_record_format") or "wav")
+        self._select_data(self.audio_rec_mic, conf.get("mic_target") or "")
+        self._select_data(self.audio_rec_system, conf.get("meeting_system_target") or "")
+        self.audio_rec_dir.setText(conf.get("audio_record_directory", "") or "")
+        self.audio_record_shortcut.setCurrentText(conf.get("audio_record_shortcut", "") or "")
+
+        self._select_screen_mode(conf.get("screen_record_mode") or "screen", refresh=False)
+        self._select_data(self.screen_rec_dual_layout, conf.get("screen_record_dual_layout") or "side_by_side")
+        self._select_data(self.screen_record_fps, int(conf.get("screen_record_fps", 30) or 30))
+        self._select_data(self.screen_record_format, conf.get("screen_record_format") or "mp4")
+        self.screen_record_include_mic.setChecked(bool(conf.get("screen_record_include_mic", True)))
+        self.screen_record_include_system.setChecked(bool(conf.get("screen_record_include_system", True)))
+        self.screen_record_cursor.setChecked(bool(conf.get("screen_record_cursor", True)))
+        self.screen_record_crop_tab.setChecked(bool(conf.get("screen_record_crop_tab", True)))
+        self.screen_rec_dir.setText(conf.get("screen_record_directory", "") or "")
+        self.screen_record_shortcut.setCurrentText(conf.get("screen_record_shortcut", "") or "")
+
         self._refresh_shortcut_status()
         self._refresh_meeting_shortcut_status()
+        self._refresh_record_shortcut_statuses()
+        self._shortcuts_refresh()
         self._load_history()
         self._load_minutes()
+        self._load_audio_recordings()
+        self._load_screen_recordings()
 
     def _save(self, quiet=False):
         """Write the window to disk; True when the caller may proceed.
@@ -3847,6 +4610,8 @@ class SettingsWindow(QDialog):
                 ("Dictation", self.shortcut, "Ctrl+Space"),
                 ("Meeting", self.meeting_shortcut, ""),
                 ("Screenshot", self.screenshot_shortcut, ""),
+                ("Audio recording", self.audio_record_shortcut, ""),
+                ("Screen recording", self.screen_record_shortcut, ""),
                 ("Reading aloud", self.tts_shortcut, ""),
                 ("Stop reading", self.tts_stop_shortcut, "")):
             shortcut = field.currentText().strip() or fallback
@@ -3864,6 +4629,16 @@ class SettingsWindow(QDialog):
                 return False
             seen[binding] = label
         conf = self.conf
+        if hasattr(conf, "data") and isinstance(conf.data, dict):
+            conf_snapshot = copy.deepcopy(conf.data)
+            def _restore_conf():
+                conf.data.clear()
+                conf.data.update(conf_snapshot)
+        else:
+            conf_snapshot = copy.deepcopy(dict(conf))
+            def _restore_conf():
+                conf.clear()
+                conf.update(conf_snapshot)
         language_before = i18n.language()
         # Theme and header language apply on click and persist at once;
         # Save keeps them, it does not read them back from the buttons.
@@ -3962,9 +4737,26 @@ class SettingsWindow(QDialog):
         conf["break_work_minutes"] = self.break_work.value()
         conf["break_break_minutes"] = self.break_break.value()
         conf["break_corner"] = self.break_corner.currentData() or "bottom-right"
+
+        conf["audio_record_source"] = self.audio_rec_source.currentData() or "mic"
+        conf["audio_record_format"] = self.audio_rec_format.currentData() or "wav"
+        conf["audio_record_directory"] = self.audio_rec_dir.text().strip()
+        conf["audio_record_shortcut"] = self.audio_record_shortcut.currentText().strip()
+
+        conf["screen_record_mode"] = self._screen_rec_mode
+        conf["screen_record_dual_layout"] = self.screen_rec_dual_layout.currentData() or "side_by_side"
+        conf["screen_record_fps"] = int(self.screen_record_fps.currentData() or 30)
+        conf["screen_record_format"] = self.screen_record_format.currentData() or "mp4"
+        conf["screen_record_include_mic"] = self.screen_record_include_mic.isChecked()
+        conf["screen_record_include_system"] = self.screen_record_include_system.isChecked()
+        conf["screen_record_cursor"] = self.screen_record_cursor.isChecked()
+        conf["screen_record_crop_tab"] = self.screen_record_crop_tab.isChecked()
+        conf["screen_record_directory"] = self.screen_rec_dir.text().strip()
+        conf["screen_record_shortcut"] = self.screen_record_shortcut.currentText().strip()
         try:
             startup.set_enabled(conf["start_with_windows"])
         except startup.StartupError as exc:
+            _restore_conf()
             warn_box(self, t("Error"), str(exc))
             return
         previous_keys = conf.stored_gemini_keys()
@@ -3973,6 +4765,7 @@ class SettingsWindow(QDialog):
             # The vault was unreadable when this window opened, so the
             # empty list above may hide existing keys. Writing it back
             # would erase them; block the save instead of guessing.
+            _restore_conf()
             warn_box(self, t("Error"), t(
                 "Could not read the saved API keys, so nothing was saved. "
                 "Reopen Settings and try again."))
@@ -3980,6 +4773,7 @@ class SettingsWindow(QDialog):
         try:
             cfg.credential_store.write_all(self._gemini_keys)
         except cfg.credential_store.CredentialError as exc:
+            _restore_conf()
             warn_box(self, t("Error"), str(exc))
             return
         # If the key ring changed the stamps are trimmed/extended per slot.
@@ -3988,6 +4782,7 @@ class SettingsWindow(QDialog):
         try:
             conf.save()
         except OSError as exc:
+            _restore_conf()
             try:
                 cfg.credential_store.write_all(previous_keys)
             except cfg.credential_store.CredentialError:
@@ -4007,6 +4802,10 @@ class SettingsWindow(QDialog):
                 if dropped:
                     self._load_history()
         self.applied.emit()
+        self._refresh_shortcut_status()
+        self._refresh_meeting_shortcut_status()
+        self._refresh_record_shortcut_statuses()
+        self._shortcuts_refresh()
         if i18n.language() != language_before:
             # The box on the Settings tab changes the language the same way the
             # header button does: the window is rebuilt in it, so the window is
@@ -4063,10 +4862,12 @@ class SettingsWindow(QDialog):
         metrics = rail.fontMetrics()
         width = max((metrics.horizontalAdvance(rail.item(row).text())
                      for row in range(rail.count())), default=0)
+        group_width = max((metrics.horizontalAdvance(str(rail.item(row).data(_NavGroupDelegate.GROUP_ROLE) or "").upper())
+                           for row in range(rail.count())), default=0)
         icon = rail.item(0).icon() if rail.count() else None
         if icon is not None and not icon.isNull():
             width += max(rail.iconSize().width(), 16)
-        return width + 34
+        return max(width + 52, group_width + 32)
 
     def _reflow_navigation(self):
         """Slim rails on narrow windows, full rails otherwise.
@@ -4245,7 +5046,9 @@ class SettingsWindow(QDialog):
         for combo, default_label, rows in (
                 (getattr(self, "mic", None), t("Default microphone"), sources),
                 (getattr(self, "meeting_mic", None), t("Same as dictation"), sources),
-                (getattr(self, "meeting_system", None), t("Current output"), monitors)):
+                (getattr(self, "meeting_system", None), t("Current output"), monitors),
+                (getattr(self, "audio_rec_mic", None), t("Default microphone"), sources),
+                (getattr(self, "audio_rec_system", None), t("Current output"), monitors)):
             if combo is None:
                 continue
             if rows is None:
@@ -4657,6 +5460,38 @@ class SettingsWindow(QDialog):
                 self.transcriber.stop()
         except (RuntimeError, AttributeError):
             pass
+        for signal, slot in (
+            (getattr(getattr(self, "cuda_recovery", None), "changed", None),
+             self._cuda_changed),
+            (getattr(getattr(self, "meetings", None), "progress", None),
+             self._on_minutes_progress),
+            (getattr(getattr(self, "meetings", None), "finished", None),
+             self._on_minutes_finished),
+            (getattr(getattr(self, "meetings", None), "failed", None),
+             self._on_minutes_failed),
+        ):
+            if signal is not None:
+                try:
+                    signal.disconnect(slot)
+                except (TypeError, RuntimeError):
+                    pass
+        tts = getattr(self, "tts", None)
+        if tts is not None:
+            for signal, slot in (
+                (tts.progress, self.speak_status.setText),
+                (tts.finished, self._on_speak_done),
+                (tts.failed, self._on_speak_failed),
+            ):
+                try:
+                    signal.disconnect(slot)
+                except (TypeError, RuntimeError):
+                    pass
+            if getattr(self, "_owns_tts", False):
+                try:
+                    if tts.busy:
+                        tts.stop()
+                except (RuntimeError, AttributeError):
+                    pass
         super().closeEvent(event)
 
     def _save_transcript(self):
@@ -4705,6 +5540,35 @@ class SettingsWindow(QDialog):
             if self.conf["meeting_shortcut"] else
             t("No shortcut set. The tray menu starts a meeting too.")
         )
+
+    def _refresh_record_shortcut_statuses(self):
+        if hasattr(self, "audio_rec_shortcut_status"):
+            sc = self.conf.get("audio_record_shortcut", "")
+            self.audio_rec_shortcut_status.setText(
+                t("Active shortcut: {shortcut}", shortcut=sc) if sc else t("No shortcut set.")
+            )
+        if hasattr(self, "screen_rec_shortcut_status"):
+            sc = self.conf.get("screen_record_shortcut", "")
+            self.screen_rec_shortcut_status.setText(
+                t("Active shortcut: {shortcut}", shortcut=sc) if sc else t("No shortcut set.")
+            )
+
+    def _shortcuts_refresh(self):
+        labels = getattr(self, "_shortcut_summary_labels", None)
+        if not labels:
+            return
+        values = {
+            "dictation": self.conf.get("shortcut") or "Ctrl+Space",
+            "meeting": self.conf.get("meeting_shortcut", ""),
+            "screenshot": self.conf.get("screenshot_shortcut", "Ctrl+Alt+S"),
+            "audio_record": self.conf.get("audio_record_shortcut", ""),
+            "screen_record": self.conf.get("screen_record_shortcut", ""),
+            "speak_read": self.conf.get("tts_shortcut", ""),
+            "speak_stop": self.conf.get("tts_stop_shortcut", ""),
+        }
+        for key, lbl in labels.items():
+            text = values.get(key, "")
+            lbl.setText(text if text else t("Not set"))
 
     def _open_diagnostics(self):
         cfg.LOG_DIR.mkdir(parents=True, exist_ok=True)

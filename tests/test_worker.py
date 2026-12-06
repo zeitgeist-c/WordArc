@@ -279,3 +279,16 @@ def test_transcript_entry_skips_transcription_but_cleans_and_pastes():
     assert len(finished) == 1
     raw, text, _warning, _op = finished[0]
     assert (raw, text) == ("raw words", "clean words")
+
+
+def test_skip_silent_stops_before_transcribe_and_api():
+    conf = _dictation_conf(skip_silent=True)
+    pipeline = worker.Pipeline(conf)
+    failures = []
+    pipeline.failed.connect(lambda message, _op: failures.append(message))
+    with mock.patch.object(worker.localspeech, "transcribe_for") as transcribe, \
+         mock.patch.object(worker.api, "GeminiClient") as client_cls:
+        pipeline._work("no-such-recording.wav", 1.0, [0.0001] * 20, "op-silent")
+    transcribe.assert_not_called()
+    client_cls.assert_not_called()
+    assert len(failures) == 1

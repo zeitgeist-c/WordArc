@@ -46,6 +46,7 @@ from PyQt6.QtWidgets import (QApplication, QMenu, QSplashScreen,
 
 import audio  # noqa: E402
 import audio_duck  # noqa: E402
+import audio_recorder  # noqa: E402
 import break_reminder  # noqa: E402
 import config as cfg  # noqa: E402
 import diagnostics  # noqa: E402
@@ -62,12 +63,14 @@ from brand import brand_asset, brand_icon  # noqa: E402
 import i18n  # noqa: E402
 from i18n import t  # noqa: E402
 import livespeech  # noqa: E402
+import screen_recorder  # noqa: E402
 import screenshot_capture  # noqa: E402
 import selection_bar  # noqa: E402
 from meeting import MeetingPipeline  # noqa: E402
 import overlay  # noqa: E402
 from overlay import Overlay  # noqa: E402
 from settings_ui import SettingsWindow, WindowView, install_qt_translator  # noqa: E402
+import worker  # noqa: E402
 from worker import Pipeline  # noqa: E402
 
 SERVER_NAME = BRAND.ipc_name(getpass.getuser())
@@ -343,9 +346,24 @@ class WordArc:
         self.meetings.progress.connect(self._on_meeting_progress)
         self.meetings.finished.connect(self._on_meeting_finished)
         self.meetings.failed.connect(self._on_meeting_failed)
+        self.meetings.cancelled.connect(self._on_meeting_cancelled)
         self.tts = tts_ema.TtsWorker()
         self.tts.finished.connect(self._on_speak_finished)
         self.tts.failed.connect(self._on_speak_failed)
+        self.audio_recorder = audio_recorder.AudioRecorder()
+        self.audio_recorder.elapsed.connect(self._on_audio_rec_elapsed)
+        self.audio_recorder.paused_changed.connect(self._on_audio_rec_paused)
+        self.audio_recorder.stopped.connect(self._on_audio_rec_stopped)
+        self.audio_recorder.failed.connect(self._on_audio_rec_failed)
+        self.screen_recorder = screen_recorder.ScreenRecorder()
+        self.screen_hud = screen_recorder.ScreenRecordHud()
+        self.screen_hud.pause_requested.connect(self.screen_recorder.toggle_pause)
+        self.screen_hud.stop_requested.connect(self.screen_recorder.stop)
+        self.screen_recorder.state_changed.connect(self._on_screen_rec_state)
+        self.screen_recorder.elapsed.connect(self._on_screen_rec_elapsed)
+        self.screen_recorder.paused_changed.connect(self._on_screen_rec_paused)
+        self.screen_recorder.stopped.connect(self._on_screen_rec_stopped)
+        self.screen_recorder.failed.connect(self._on_screen_rec_failed)
         self.evdev.triggered.connect(self._on_hotkey)
         self.evdev.failed.connect(self._on_hotkey_failed)
         self.cancel_hotkey.triggered.connect(self._on_cancel_key)
@@ -390,6 +408,8 @@ class WordArc:
             self._on_screenshot_translate)
         self.screenshot_controller.translate_started.connect(
             self._on_screenshot_translate_started)
+        self.screenshot_controller.record_region_requested.connect(
+            self._start_region_screen_recording)
         self.selection_controller = selection_bar.SelectionBarController(
             self.conf)
         self.selection_controller.failed.connect(self._on_selection_failed)
@@ -436,6 +456,33 @@ class WordArc:
         self.screenshot_action = QAction(t("Capture screenshot"), self.menu)
         self.screenshot_action.triggered.connect(self._take_screenshot)
         self.menu.addAction(self.screenshot_action)
+
+        self.audio_rec_menu = self.menu.addMenu(t("Audio recording"))
+        self.audio_rec_toggle_action = QAction(t("Start recording"), self.audio_rec_menu)
+        self.audio_rec_toggle_action.triggered.connect(self._toggle_audio_record)
+        self.audio_rec_menu.addAction(self.audio_rec_toggle_action)
+        self.audio_rec_pause_action = QAction(t("Pause"), self.audio_rec_menu)
+        self.audio_rec_pause_action.triggered.connect(self._pause_audio_record)
+        self.audio_rec_pause_action.setEnabled(False)
+        self.audio_rec_menu.addAction(self.audio_rec_pause_action)
+
+        self.screen_rec_menu = self.menu.addMenu(t("Screen recording"))
+        self.screen_rec_toggle_action = QAction(t("Start recording"), self.screen_rec_menu)
+        self.screen_rec_toggle_action.triggered.connect(self._toggle_screen_record)
+        self.screen_rec_menu.addAction(self.screen_rec_toggle_action)
+        self.screen_rec_pause_action = QAction(t("Pause"), self.screen_rec_menu)
+        self.screen_rec_pause_action.triggered.connect(self._pause_screen_record)
+        self.screen_rec_pause_action.setEnabled(False)
+        self.screen_rec_menu.addAction(self.screen_rec_pause_action)
+        self.screen_rec_menu.addSeparator()
+        for label, mode in (
+            ("Single screen", "screen"),
+            ("Dual screen", "dual_screen"),
+            ("Custom area", "region"),
+        ):
+            act = QAction(t(label), self.screen_rec_menu)
+            act.triggered.connect(lambda _=False, m=mode: self._tray_start_screen_mode(m))
+            self.screen_rec_menu.addAction(act)
 
         self.speak_stop_action = QAction(t("Stop reading"), self.menu)
         self.speak_stop_action.triggered.connect(self._stop_speaking)
@@ -541,6 +588,22 @@ class WordArc:
         self.meeting_action.setText(t(meeting_labels[self.meeting_state]))
         self.meeting_action.setEnabled(self.meeting_state != M_WORKING)
         self.meeting_cancel_action.setEnabled(self.meeting_state == M_RECORDING)
+        if getattr(self, "audio_rec_toggle_action", None) is not None:
+            ar = getattr(self, "audio_recorder", None)
+            ar_active = bool(ar is not None and ar.active)
+            ar_paused = bool(ar is not None and ar.paused)
+            self.audio_rec_toggle_action.setText(
+                t("Stop recording") if ar_active else t("Start recording"))
+            self.audio_rec_pause_action.setEnabled(ar_active)
+            self.audio_rec_pause_action.setText(t("Resume") if ar_paused else t("Pause"))
+        if getattr(self, "screen_rec_toggle_action", None) is not None:
+            sr = getattr(self, "screen_recorder", None)
+            sr_active = bool(sr is not None and sr.active)
+            sr_paused = bool(sr is not None and sr.paused)
+            self.screen_rec_toggle_action.setText(
+                t("Stop recording") if sr_active else t("Start recording"))
+            self.screen_rec_pause_action.setEnabled(sr_active)
+            self.screen_rec_pause_action.setText(t("Resume") if sr_paused else t("Pause"))
         self._refresh_break_actions()
 
         # A meeting speaks last: it runs for an hour and then works for minutes,
@@ -615,6 +678,8 @@ class WordArc:
         handlers = {
             "meeting": self._toggle_meeting,
             "screenshot": self._take_screenshot,
+            "audio_record": self._toggle_audio_record,
+            "screen_record": self._toggle_screen_record,
             "speak": self._speak_selection,
             "speak_stop": self._stop_speaking,
         }
@@ -624,12 +689,16 @@ class WordArc:
         # A hotkey that cannot register must not disturb dictation state;
         # it only names the action so the toast points at the right box.
         labels = {"toggle": t("Dictation"), "meeting": t("Meeting"),
-                  "screenshot": t("Screenshot"), "speak": t("Read aloud"),
-                  "speak_stop": t("Stop")}
+                  "screenshot": t("Screenshot"),
+                  "audio_record": t("Audio recording"),
+                  "screen_record": t("Screen recording"),
+                  "speak": t("Read aloud"), "speak_stop": t("Stop")}
         for name, shortcut in (
                 ("toggle", self.conf.get("shortcut", "")),
                 ("meeting", self.conf.get("meeting_shortcut", "")),
                 ("screenshot", self.conf.get("screenshot_shortcut", "")),
+                ("audio_record", self.conf.get("audio_record_shortcut", "")),
+                ("screen_record", self.conf.get("screen_record_shortcut", "")),
                 ("speak", self.conf.get("tts_shortcut", "")),
                 ("speak_stop", self.conf.get("tts_stop_shortcut", ""))):
             if shortcut and message.endswith(shortcut):
@@ -657,30 +726,31 @@ class WordArc:
 
     def _grab_and_speak(self):
         import time
-        try:
-            stash = paste.read_clipboard()
-        except Exception:  # noqa: BLE001 - clipboard may be locked
-            stash = None
-        try:
-            paste.press("ctrl+c")
-        except Exception:  # noqa: BLE001 - nothing focused to copy from
-            QTimer.singleShot(0, self._tts_nothing_selected)
-            return
-        time.sleep(0.4)
-        try:
-            raw = paste.read_clipboard()
-        except Exception:  # noqa: BLE001 - clipboard may be locked
-            raw = None
-        finally:
-            if stash:
-                try:
-                    paste.copy(stash.decode("utf-8", "ignore"))
-                except Exception:  # noqa: BLE001 - best effort restore
-                    pass
+        with worker._paste_lock:
+            try:
+                stash = paste.read_clipboard()
+            except Exception:  # noqa: BLE001 - clipboard may be locked
+                stash = None
+            try:
+                paste.press("ctrl+c")
+            except Exception:  # noqa: BLE001 - nothing focused to copy from
+                QTimer.singleShot(0, self, self._tts_nothing_selected)
+                return
+            time.sleep(0.4)
+            try:
+                raw = paste.read_clipboard()
+            except Exception:  # noqa: BLE001 - clipboard may be locked
+                raw = None
+            finally:
+                if stash:
+                    try:
+                        paste.copy(stash.decode("utf-8", "ignore"))
+                    except Exception:  # noqa: BLE001 - best effort restore
+                        pass
         text = (raw.decode("utf-8", "ignore").strip()
                 if isinstance(raw, bytes) else "")
         if not text or (stash is not None and raw == stash):
-            QTimer.singleShot(0, self._tts_nothing_selected)
+            QTimer.singleShot(0, self, self._tts_nothing_selected)
             return
         speed = self.conf.get("tts_speed", 0.9)
         try:
@@ -688,7 +758,7 @@ class WordArc:
         except (TypeError, ValueError):
             speed = 0.9
         QTimer.singleShot(
-            0, lambda: self.tts.speak(text, speed))
+            0, self, lambda: self.tts.speak(text, speed))
 
     def _tts_nothing_selected(self):
         if self.tray.isVisible():
@@ -1076,6 +1146,15 @@ class WordArc:
             slot, total = self._live_slot(session)
             if total:
                 self.conf.record_api_attempt(slot, total)
+            if self.state == BUSY:
+                if self.dictation_operation.state in (
+                        operation.State.RECORDING,
+                        operation.State.PROCESSING):
+                    self.dictation_operation.transition(
+                        operation.State.CANCELLED)
+                    self.dictation_operation.transition(operation.State.IDLE)
+                self.overlay.dismiss()
+                self._set_state(IDLE)
             return
         duration, rms_values, tail = result
         if tail:
@@ -1364,6 +1443,16 @@ class WordArc:
             QSystemTrayIcon.MessageIcon.Warning, 12000,
         )
 
+    def _on_meeting_cancelled(self, base):
+        if (self.meeting_operation.state in (operation.State.RECORDING,
+                                              operation.State.PROCESSING)
+                and base != self.meeting_base):
+            return
+        if self.meeting_operation.state == operation.State.PROCESSING:
+            self.meeting_operation.transition(operation.State.CANCELLED)
+            self.meeting_operation.transition(operation.State.IDLE)
+        self._set_meeting_state(M_IDLE)
+
     def _on_meeting_error(self, message):
         """The recorder itself could not run."""
         if self.meeting_operation.state in (operation.State.RECORDING,
@@ -1459,6 +1548,244 @@ class WordArc:
             window.set_recording_state("dictation", self.state)
             window.set_recording_state("meeting", self.meeting_state,
                                        getattr(self, "meeting_message", ""))
+            ar = getattr(self, "audio_recorder", None)
+            if ar is not None and hasattr(window, "set_audio_recording_state"):
+                ar_state = "paused" if ar.paused else ("recording" if ar.active else "idle")
+                window.set_audio_recording_state(ar_state, paused=ar.paused)
+            sr = getattr(self, "screen_recorder", None)
+            if sr is not None and hasattr(window, "set_screen_recording_state"):
+                window.set_screen_recording_state(sr.state, paused=sr.paused)
+
+    # ---- standalone audio & screen recording -----------------------------
+
+    def _toggle_audio_record(self, *_):
+        ar = getattr(self, "audio_recorder", None)
+        if ar is None:
+            return
+        if ar.active:
+            ar.stop()
+        else:
+            self._start_audio_record({
+                "source": self.conf.get("audio_record_source", "mic"),
+                "format": self.conf.get("audio_record_format", "wav"),
+                "mic_target": self.conf.get("mic_target", ""),
+                "system_target": self.conf.get("meeting_system_target", ""),
+                "output_dir": self.conf.get("audio_record_directory", ""),
+            })
+
+    def _start_audio_record(self, opts):
+        ar = getattr(self, "audio_recorder", None)
+        if ar is None:
+            return
+        ok = ar.start(
+            source=opts.get("source", "mic"),
+            mic_target=opts.get("mic_target", ""),
+            system_target=opts.get("system_target", ""),
+            output_format=opts.get("format", "wav"),
+            output_dir=opts.get("output_dir") or None,
+        )
+        if ok:
+            if self.settings_window is not None:
+                self.settings_window.set_audio_recording_state("recording", t("Recording…"), paused=False)
+            self._refresh_tray()
+
+    def _pause_audio_record(self):
+        ar = getattr(self, "audio_recorder", None)
+        if ar is not None:
+            ar.toggle_pause()
+
+    def _stop_audio_record(self):
+        ar = getattr(self, "audio_recorder", None)
+        if ar is not None:
+            ar.stop()
+
+    def _cancel_audio_record(self):
+        ar = getattr(self, "audio_recorder", None)
+        if ar is not None:
+            ar.cancel()
+        if self.settings_window is not None:
+            self.settings_window.set_audio_recording_state("idle", t("Cancelled."), paused=False)
+        self._refresh_tray()
+
+    def _on_audio_rec_elapsed(self, seconds):
+        if self.settings_window is not None:
+            ar = self.audio_recorder
+            state = "paused" if ar.paused else "recording"
+            self.settings_window.set_audio_recording_state(
+                state,
+                f"{t('Paused') if ar.paused else t('Recording…')} ({_clock(seconds)})",
+                paused=ar.paused,
+            )
+
+    def _on_audio_rec_paused(self, paused):
+        if self.settings_window is not None:
+            self.settings_window.set_audio_recording_state(
+                "paused" if paused else "recording",
+                t("Paused") if paused else t("Recording…"),
+                paused=paused,
+            )
+        self._refresh_tray()
+
+    def _on_audio_rec_stopped(self, path, _duration):
+        if self.settings_window is not None:
+            self.settings_window.set_audio_recording_state(
+                "idle", t("Saved: {path}", path=path), paused=False)
+        if self.tray.isVisible():
+            self.tray.showMessage(
+                BRAND.name, t("Audio recording saved: {name}", name=os.path.basename(path)),
+                QSystemTrayIcon.MessageIcon.Information, 5000,
+            )
+        self._refresh_tray()
+
+    def _on_audio_rec_failed(self, message):
+        if self.settings_window is not None:
+            self.settings_window.set_audio_recording_state("idle", message, paused=False)
+        if self.tray.isVisible():
+            self.tray.showMessage(BRAND.name, message, QSystemTrayIcon.MessageIcon.Warning, 5000)
+        self._refresh_tray()
+
+    def _toggle_screen_record(self, *_):
+        sr = getattr(self, "screen_recorder", None)
+        if sr is None:
+            return
+        if sr.active:
+            sr.stop()
+        else:
+            self._tray_start_screen_mode(self.conf.get("screen_record_mode", "screen"))
+
+    def _tray_start_screen_mode(self, mode):
+        if mode == "region":
+            self._pick_screen_record_region()
+            return
+        self._start_screen_record({
+            "mode": mode,
+            "monitor_index": 0,
+            "dual_layout": self.conf.get("screen_record_dual_layout", "side_by_side"),
+            "fps": int(self.conf.get("screen_record_fps", 30) or 30),
+            "output_format": self.conf.get("screen_record_format", "mp4"),
+            "draw_cursor": bool(self.conf.get("screen_record_cursor", True)),
+            "include_mic": bool(self.conf.get("screen_record_include_mic", True)),
+            "include_system": bool(self.conf.get("screen_record_include_system", True)),
+            "mic_target": self.conf.get("mic_target", ""),
+            "system_target": self.conf.get("meeting_system_target", ""),
+            "output_dir": self.conf.get("screen_record_directory", ""),
+        })
+
+    def _pick_screen_record_region(self):
+        self.screenshot_controller.start("region", self.settings_window)
+
+    def _start_region_screen_recording(self, rect):
+        if self.settings_window is not None and hasattr(self.settings_window, "set_screen_record_region"):
+            self.settings_window.set_screen_record_region(rect)
+        self._start_screen_record({
+            "mode": "region",
+            "region_rect": rect,
+            "fps": int(self.conf.get("screen_record_fps", 30) or 30),
+            "output_format": self.conf.get("screen_record_format", "mp4"),
+            "draw_cursor": bool(self.conf.get("screen_record_cursor", True)),
+            "include_mic": bool(self.conf.get("screen_record_include_mic", True)),
+            "include_system": bool(self.conf.get("screen_record_include_system", True)),
+            "mic_target": self.conf.get("mic_target", ""),
+            "system_target": self.conf.get("meeting_system_target", ""),
+            "output_dir": self.conf.get("screen_record_directory", ""),
+        })
+
+    def _start_screen_record(self, opts):
+        sr = getattr(self, "screen_recorder", None)
+        if sr is None:
+            return
+        mode = opts.get("mode", "screen")
+        mode_labels = {
+            "screen": t("Single screen"),
+            "dual_screen": t("Dual screen"),
+            "window": t("Window"),
+            "tab": t("Browser tab"),
+            "region": t("Custom area"),
+        }
+        ok = sr.start(
+            mode=mode,
+            monitor_index=int(opts.get("monitor_index", 0) or 0),
+            dual_layout=opts.get("dual_layout", "side_by_side"),
+            hwnd=int(opts.get("hwnd", 0) or 0),
+            tab_title=opts.get("tab_title", ""),
+            crop_tab=bool(opts.get("crop_tab", True)),
+            region_rect=opts.get("region_rect"),
+            fps=int(opts.get("fps", 30) or 30),
+            output_format=opts.get("output_format", "mp4"),
+            draw_cursor=bool(opts.get("draw_cursor", True)),
+            include_mic=bool(opts.get("include_mic", False)),
+            include_system=bool(opts.get("include_system", False)),
+            mic_target=opts.get("mic_target", ""),
+            system_target=opts.get("system_target", ""),
+            output_dir=opts.get("output_dir") or None,
+        )
+        if ok and getattr(self, "screen_hud", None) is not None:
+            self.screen_hud.show_recording(mode_labels.get(mode, t("Screen recording")))
+            self._refresh_tray()
+
+    def _pause_screen_record(self):
+        sr = getattr(self, "screen_recorder", None)
+        if sr is not None:
+            sr.toggle_pause()
+
+    def _stop_screen_record(self):
+        sr = getattr(self, "screen_recorder", None)
+        if sr is not None:
+            sr.stop()
+
+    def _cancel_screen_record(self):
+        sr = getattr(self, "screen_recorder", None)
+        if sr is not None:
+            sr.cancel()
+        if getattr(self, "screen_hud", None) is not None:
+            self.screen_hud.hide()
+        self._refresh_tray()
+
+    def _on_screen_rec_state(self, state):
+        if state == "idle" and getattr(self, "screen_hud", None) is not None:
+            self.screen_hud.hide()
+        if self.settings_window is not None and hasattr(self.settings_window, "set_screen_recording_state"):
+            self.settings_window.set_screen_recording_state(state, paused=self.screen_recorder.paused)
+        self._refresh_tray()
+
+    def _on_screen_rec_elapsed(self, seconds):
+        if getattr(self, "screen_hud", None) is not None and self.screen_hud.isVisible():
+            self.screen_hud.set_seconds(seconds)
+        if self.settings_window is not None and hasattr(self.settings_window, "set_screen_recording_state"):
+            sr = self.screen_recorder
+            self.settings_window.set_screen_recording_state(
+                sr.state,
+                f"{t('Paused') if sr.paused else t('Recording…')} ({_clock(seconds)})",
+                paused=sr.paused,
+            )
+
+    def _on_screen_rec_paused(self, paused):
+        if getattr(self, "screen_hud", None) is not None:
+            self.screen_hud.set_paused(paused)
+        self._refresh_tray()
+
+    def _on_screen_rec_stopped(self, paths, _duration):
+        if getattr(self, "screen_hud", None) is not None:
+            self.screen_hud.hide()
+        joined = ", ".join(os.path.basename(p) for p in paths)
+        if self.settings_window is not None and hasattr(self.settings_window, "set_screen_recording_state"):
+            self.settings_window.set_screen_recording_state(
+                "idle", t("Saved: {path}", path=joined), paused=False)
+        if self.tray.isVisible() and paths:
+            self.tray.showMessage(
+                BRAND.name, t("Screen recording saved: {name}", name=joined),
+                QSystemTrayIcon.MessageIcon.Information, 5000,
+            )
+        self._refresh_tray()
+
+    def _on_screen_rec_failed(self, message):
+        if getattr(self, "screen_hud", None) is not None:
+            self.screen_hud.hide()
+        if self.settings_window is not None and hasattr(self.settings_window, "set_screen_recording_state"):
+            self.settings_window.set_screen_recording_state("idle", message, paused=False)
+        if self.tray.isVisible():
+            self.tray.showMessage(BRAND.name, message, QSystemTrayIcon.MessageIcon.Warning, 5000)
+        self._refresh_tray()
 
     def _window_record(self, kind):
         if kind == "dictation":
@@ -1639,6 +1966,7 @@ class WordArc:
         if self.settings_window is None:
             self.settings_window = SettingsWindow(
                 self.conf, launch_command(), meeting_command(), self.meetings,
+                tts=getattr(self, "tts", None),
             )
             self.settings_window.recording_requested.connect(self._window_record)
             self.settings_window.screenshot_requested.connect(
@@ -1647,6 +1975,27 @@ class WordArc:
             self.settings_window.screenshot_speak_requested.connect(
                 lambda mode: self.screenshot_controller.start(
                     mode, self.settings_window, speak=True))
+            self.settings_window.screenshot_target_requested.connect(
+                lambda kind, val: self.screenshot_controller.start_for_target(
+                    kind, val, self.settings_window))
+            self.settings_window.audio_record_requested.connect(
+                self._start_audio_record)
+            self.settings_window.audio_record_pause_requested.connect(
+                self._pause_audio_record)
+            self.settings_window.audio_record_stop_requested.connect(
+                self._stop_audio_record)
+            self.settings_window.audio_record_cancel_requested.connect(
+                self._cancel_audio_record)
+            self.settings_window.screen_record_requested.connect(
+                self._start_screen_record)
+            self.settings_window.screen_record_pause_requested.connect(
+                self._pause_screen_record)
+            self.settings_window.screen_record_stop_requested.connect(
+                self._stop_screen_record)
+            self.settings_window.screen_record_cancel_requested.connect(
+                self._cancel_screen_record)
+            self.settings_window.screen_record_region_pick_requested.connect(
+                self._pick_screen_record_region)
             self.screenshot_controller.failed.connect(
                 self.settings_window.screenshot_failed)
             self.settings_window.cancel_requested.connect(self._window_cancel)
@@ -1730,6 +2079,12 @@ class WordArc:
         # running file transcription directly. The old window is freed a turn
         # later, because this runs inside its own signal.
         old.blockSignals(True)
+        sc = getattr(self, "screenshot_controller", None)
+        if sc is not None:
+            try:
+                sc.failed.disconnect(old.screenshot_failed)
+            except (TypeError, RuntimeError):
+                pass
         old.close()
         QTimer.singleShot(0, old.deleteLater)
 
@@ -1744,6 +2099,15 @@ class WordArc:
             if self.settings_window is not window:
                 return
             self.settings_window = None
+            if window is not None:
+                sc = getattr(self, "screenshot_controller", None)
+                if sc is not None:
+                    try:
+                        sc.failed.disconnect(window.screenshot_failed)
+                    except (TypeError, RuntimeError):
+                        pass
+                if hasattr(window, "deleteLater"):
+                    window.deleteLater()
             if not self._quitting:
                 self._apply_hotkeys()
             if (not self._quitting
@@ -1778,11 +2142,18 @@ class WordArc:
         if evdev is None:
             return
         evdev.stop()
-        evdev.start({"toggle": self.conf["shortcut"],
-                          "meeting": self.conf["meeting_shortcut"],
-                          "screenshot": self.conf.get("screenshot_shortcut", ""),
-                          "speak": self.conf.get("tts_shortcut", ""),
-                          "speak_stop": self.conf.get("tts_stop_shortcut", "")})
+        bindings = {
+            "toggle": self.conf["shortcut"],
+            "meeting": self.conf["meeting_shortcut"],
+            "screenshot": self.conf.get("screenshot_shortcut", ""),
+            "speak": self.conf.get("tts_shortcut", ""),
+            "speak_stop": self.conf.get("tts_stop_shortcut", ""),
+        }
+        if self.conf.get("audio_record_shortcut"):
+            bindings["audio_record"] = self.conf["audio_record_shortcut"]
+        if self.conf.get("screen_record_shortcut"):
+            bindings["screen_record"] = self.conf["screen_record_shortcut"]
+        evdev.start(bindings)
 
     def _apply_settings(self):
         theme.ThemeManager.apply(self.conf["theme_mode"], self.app)
@@ -1842,16 +2213,34 @@ class WordArc:
         tts = getattr(self, "tts", None)
         if tts is not None:
             tts.stop()
-        if self.recording:
-            self.recorder.cancel()
-            if getattr(self, "_live_opener", None) is not None or \
-                    getattr(self, "live_session", None) is not None:
+        ar = getattr(self, "audio_recorder", None)
+        if ar is not None and ar.active:
+            ar.cancel()
+        sr = getattr(self, "screen_recorder", None)
+        if sr is not None and sr.active:
+            sr.cancel()
+        hud = getattr(self, "screen_hud", None)
+        if hud is not None:
+            hud.hide()
+        had_tail = getattr(self, "_stop_tail_job", None) is not None
+        self._disarm_stop_tail()
+        if self.recording or had_tail:
+            recorder = getattr(self, "recorder", None)
+            if recorder is not None:
+                recorder.cancel()
+            live_streamer = getattr(self, "live_streamer", None)
+            if (getattr(self, "_live_opener", None) is not None
+                    or getattr(self, "live_session", None) is not None
+                    or (live_streamer is not None and live_streamer.active)):
                 self._live_opener = None
                 session, self.live_session = self.live_session, None
                 if session is not None:
                     session.cancel()
-                self.live_streamer.cancel()
-                self.live_timer.stop()
+                if live_streamer is not None:
+                    live_streamer.cancel()
+                live_timer = getattr(self, "live_timer", None)
+                if live_timer is not None:
+                    live_timer.stop()
         # A meeting in progress is closed properly rather than thrown away: the
         # WAV ends up valid and listed, ready to be written up after the restart.
         if self.meeting_state in (M_RECORDING, M_WORKING):
@@ -2235,6 +2624,7 @@ def main():
             conn.disconnectFromServer()
 
         conn.readyRead.connect(read)
+        conn.disconnected.connect(conn.deleteLater)
 
     for server in servers:
         server.newConnection.connect(lambda server=server: on_connection(server))

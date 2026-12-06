@@ -64,6 +64,7 @@ class TestI18n(unittest.TestCase):
 # Both languages share these on purpose: product names, model names and the
 # format-only strings that carry other text.
 UNTRANSLATED = {
+    "WordArc",
     "Gemini", "Model", "Google Gemini", "Claude Code", "Codex",
     "{action}: {preview}", "{name}: {preview}", "{message} ({action})",
     # Model names, the same in both languages.
@@ -75,7 +76,8 @@ UNTRANSLATED = {
 SOURCE_FILES = ("settings_ui.py", "screenshot_capture.py", "screenshot_editor.py",
                 "wordarc.py", "meeting.py", "worker.py",
                 "audio.py", "filetranscribe.py", "paste.py", "api.py",
-                "localspeech.py", "engine_scan_ui.py")
+                "localspeech.py", "engine_scan_ui.py",
+                "audio_recorder.py", "screen_recorder.py", "window_targets.py")
 
 # Helpers that run their string arguments through t() themselves, so the
 # literal at the call site IS the translation key: {name: argument indexes}
@@ -176,16 +178,18 @@ class TestTranslationCoverage(unittest.TestCase):
         """TOOL_PAGES is the one place a literal reaches t() unseen."""
         import settings_ui
         pages = settings_ui.SettingsWindow.TOOL_PAGES
-        self.assertEqual(len(pages), 6)
+        self.assertEqual(len(pages), 8)
         for _page_id, title, description in pages:
             self.assertIn(title, i18n.TR, title)
             self.assertIn(description, i18n.TR, description)
+        for group_title in settings_ui.SettingsWindow.NAV_GROUPS.values():
+            self.assertIn(group_title, i18n.TR, group_title)
 
     def test_settings_section_titles_and_book_panels_are_translated(self):
         """Section rails and book panels pass plain ids/titles around; the
         runtime table is the only place their words meet t()."""
         import settings_ui
-        self.assertEqual(len(settings_ui.SettingsWindow.SETTINGS_SECTIONS), 9)
+        self.assertEqual(len(settings_ui.SettingsWindow.SETTINGS_SECTIONS), 5)
         for _section_id, title in settings_ui.SettingsWindow.SETTINGS_SECTIONS:
             self.assertIn(title, i18n.TR, title)
         for title in ("Model", "Download"):

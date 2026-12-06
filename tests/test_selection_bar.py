@@ -738,16 +738,14 @@ class TestSelectionController(unittest.TestCase):
 
     def test_escape_watcher_follows_visibility(self):
         controller = self._controller()
-        watcher = mock.Mock()
-        watcher.start.return_value = True
-        with mock.patch.dict("sys.modules", {"hotkey": mock.Mock(
-                EvdevHotkey=mock.Mock(return_value=watcher))}):
+        with mock.patch.object(selection_bar._EscapeWatcher, "_escape_pressed",
+                               return_value=False):
             controller.set_enabled(True)
             controller._on_polled(_sel("metin"))
-            watcher.start.assert_called_once_with({"cancel": "Escape"})
+            self.assertIsNotNone(controller._esc)
+            self.assertTrue(controller._esc._timer.isActive())
             controller._hide()
-            watcher.stop.assert_called_once_with()
-        self.assertIsNone(controller._esc)
+            self.assertIsNone(controller._esc)
 
     def test_ai_success_sends_only_wrapped_source(self):
         controller = self._controller()

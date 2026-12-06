@@ -97,6 +97,8 @@ class _MeetingEngineConf:
             return default
 
     def __getitem__(self, key):
+        if key == "transcribe_engine":
+            return self._engine
         return self._conf[key]
 
     def __setitem__(self, key, value):
@@ -170,6 +172,7 @@ class MeetingPipeline(QObject):
     progress = pyqtSignal(str, str)     # base, message
     finished = pyqtSignal(str, str)     # base, title
     failed = pyqtSignal(str, str)       # base, error
+    cancelled = pyqtSignal(str)         # base
 
     def __init__(self, conf, parent=None):
         super().__init__(parent)
@@ -276,6 +279,7 @@ class MeetingPipeline(QObject):
         except (Cancelled, api.Cancelled, localspeech.Cancelled):
             cfg.update_meeting(base, error=t("Stopped."))
             self._say(t("Stopped."))
+            self.cancelled.emit(base)
         except (api.ApiError, livespeech.LiveError, localspeech.LocalSpeechError,
                 OSError, subprocess.SubprocessError, wave.Error) as exc:
             _log.warning("meeting pipeline failed (%s)", type(exc).__name__)
@@ -583,7 +587,7 @@ def transcribe_live_wav(mono_wav_path, offset, keys, mode="SMART",
                                  index=number, count=count, error=exc))
         if text:
             at = offset + index * chunk_seconds
-            stop = offset + index * chunk_seconds + len(frames) / float(rate)
+            stop = offset + index * chunk_seconds + (len(frames) / 2.0) / float(rate)
             segments.append((at, stop, text))
     return segments
 

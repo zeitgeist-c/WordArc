@@ -274,6 +274,32 @@ def stylesheet(colors: Palette) -> str:
         border: 1px solid {subtle_border};
         border-radius: 10px;
     }}
+    QFrame#settingsDrawer {{
+        background: {colors.surface};
+        border: 1px solid {colors.border};
+        border-radius: 14px;
+    }}
+    QFrame#settingsDrawer QGroupBox {{
+        padding: 20px 10px 10px 10px;
+    }}
+    QLabel#drawerTitle {{
+        font-size: 10.5pt;
+        font-weight: 700;
+        color: {colors.text};
+    }}
+    QPushButton#drawerCloseButton {{
+        background: {colors.surface_alt};
+        border: 1px solid {colors.border};
+        border-radius: 7px;
+        padding: 0;
+        color: {colors.text};
+        font-size: 13pt;
+        font-weight: 700;
+    }}
+    QPushButton#drawerCloseButton:hover {{
+        background: {colors.hover};
+        border-color: {colors.violet};
+    }}
     QTabWidget#settingsTabs QTabBar::tab {{
         background: transparent;
         border: 0;
@@ -457,6 +483,30 @@ def stylesheet(colors: Palette) -> str:
     QPushButton#pageSettingsButton:hover {{
         background: {colors.hover};
         border-color: {colors.violet};
+        color: {colors.text};
+    }}
+    QPushButton#pageSettingsButton:checked {{
+        background: {colors.selected};
+        border-color: {colors.primary};
+        color: {colors.text};
+    }}
+    QPushButton#modePill {{
+        min-height: 26px;
+        background: {colors.surface_alt};
+        border: 1px solid {colors.border};
+        border-radius: 9px;
+        padding: 5px 12px;
+        font-weight: 600;
+        color: {colors.muted};
+    }}
+    QPushButton#modePill:hover {{
+        background: {colors.hover};
+        border-color: {colors.violet};
+        color: {colors.text};
+    }}
+    QPushButton#modePill:checked {{
+        background: {colors.selected};
+        border: 1.5px solid {colors.primary};
         color: {colors.text};
     }}
     QPushButton#accentButton {{

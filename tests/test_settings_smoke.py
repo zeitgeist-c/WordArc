@@ -105,8 +105,9 @@ class TestSettingsSmoke(unittest.TestCase):
         self.assertGreaterEqual(window.height(), 700)
         self.assertEqual([window.nav.item(index).data(Qt.ItemDataRole.UserRole)
                           for index in range(window.nav.count())],
-                         ["dictation", "meeting", "audio_file",
-                          "speak", "screenshot", "settings"])
+                         ["dictation", "meeting", "audio_file", "speak",
+                          "audio_record", "screen_record",
+                          "screenshot", "settings"])
         self.assertEqual(window.current_page(), "dictation")
         self.assertFalse(window.history_enabled.isChecked())
         self.assertTrue(window.start_with_windows.isChecked())
@@ -258,6 +259,7 @@ class TestSettingsSmoke(unittest.TestCase):
         self.assertEqual(
             [window.nav.item(index).text() for index in range(window.nav.count())],
             [t("Dictation"), t("Meeting"), t("Audio file"), t("Speak"),
+             t("Audio recording"), t("Screen recording"),
              t("Screenshot"), t("Settings")],
         )
         self.assertTrue(window.navigate_to("screenshot"))
@@ -547,11 +549,13 @@ class TestSettingsSmoke(unittest.TestCase):
     def test_every_tool_page_has_one_header_settings_entry(self):
         window = self.window
         window.show()
-        for page_id, section_id, button_key in (
+        for page_id, _section_id, button_key in (
                 ("dictation", "dictation", "Dictation settings"),
                 ("meeting", "meeting", "Meeting settings"),
                 ("audio_file", "audio_file", "Audio file settings"),
                 ("speak", "speak", "Speak settings"),
+                ("audio_record", "audio_record", "Audio recording settings"),
+                ("screen_record", "screen_record", "Screen recording settings"),
                 ("screenshot", "screenshot", "Screenshot settings")):
             window.navigate_to(page_id)
             self.app.processEvents()
@@ -560,9 +564,15 @@ class TestSettingsSmoke(unittest.TestCase):
             self.assertEqual(len(entries), 1, page_id)
             self.assertEqual(entries[0].text(), t(button_key))
             self.assertTrue(_fully_on_screen(window, entries[0]), page_id)
+            drawer = window._drawers[page_id]
+            self.assertFalse(drawer.isVisibleTo(window), page_id)
             entries[0].click()
-            self.assertEqual(window.current_page(), "settings")
-            self.assertEqual(window.current_section(), section_id)
+            self.app.processEvents()
+            self.assertEqual(window.current_page(), page_id)
+            self.assertTrue(drawer.isVisibleTo(window), page_id)
+            entries[0].click()
+            self.app.processEvents()
+            self.assertFalse(drawer.isVisibleTo(window), page_id)
 
     def test_header_buttons_toggle_and_persist(self):
         # QMenu.exec() stays modal offscreen; the same flow (_apply_lang) is
@@ -600,7 +610,8 @@ class TestSettingsSmoke(unittest.TestCase):
     def test_file_tab_holds_pick_and_transcript_only(self):
         window = self.window
         window.navigate_to("audio_file")
-        cards = window.pages.currentWidget().findChildren(settings_ui.QGroupBox)
+        workspace = window.pages.currentWidget().findChild(settings_ui.Workspace)
+        cards = workspace.findChildren(settings_ui.QGroupBox)
         titles = [card.title() for card in cards]
         for expected in ("File", "Transcript"):
             self.assertIn(t(expected), titles)
@@ -608,16 +619,17 @@ class TestSettingsSmoke(unittest.TestCase):
             self.assertNotIn(t(moved), titles)
         window.navigate_to("settings", "audio_file")
         self.app.processEvents()
-        section = window.settings_sections.currentWidget()
+        drawer = window._drawers["audio_file"]
         titles = [card.title() for card in
-                  section.findChildren(settings_ui.QGroupBox)]
+                  drawer.findChildren(settings_ui.QGroupBox)]
         for expected in ("Options", "Audio file cleanup"):
             self.assertIn(t(expected), titles)
 
     def test_meeting_tab_holds_sources_names_and_minutes_only(self):
         window = self.window
         window.navigate_to("meeting")
-        cards = window.pages.currentWidget().findChildren(settings_ui.QGroupBox)
+        workspace = window.pages.currentWidget().findChild(settings_ui.Workspace)
+        cards = workspace.findChildren(settings_ui.QGroupBox)
         titles = [card.title() for card in cards]
         for expected in ("Sound", "Who is talking", "Minutes"):
             self.assertIn(t(expected), titles)
@@ -625,9 +637,9 @@ class TestSettingsSmoke(unittest.TestCase):
             self.assertNotIn(t(moved), titles)
         window.navigate_to("settings", "meeting")
         self.app.processEvents()
-        section = window.settings_sections.currentWidget()
+        drawer = window._drawers["meeting"]
         titles = [card.title() for card in
-                  section.findChildren(settings_ui.QGroupBox)]
+                  drawer.findChildren(settings_ui.QGroupBox)]
         for expected in ("Recording", "Minutes", "Minutes instruction"):
             self.assertIn(t(expected), titles)
 
@@ -801,7 +813,7 @@ class TestSettingsSmoke(unittest.TestCase):
         self.assertFalse([text for text in texts if "tek akışta" in text])
         self.assertEqual([l for l in labels if l.objectName() == "pageTitle"], [])
         self.assertEqual(
-            len([l for l in labels if l.objectName() == "pageDescription"]), 6)
+            len([l for l in labels if l.objectName() == "pageDescription"]), 8)
         self.assertIsNotNone(window.findChild(settings_ui.QFrame, "headerRule"))
 
     def test_settings_tab_shows_every_section(self):
@@ -825,17 +837,29 @@ class TestSettingsSmoke(unittest.TestCase):
             self.assertIn(t(expected), sections["text_rules"])
         self.assertNotIn(t("Audio file cleanup"), sections["text_rules"])
         self.assertIn(t("Keys"), sections["api_keys"])
+        self.assertIn(t("Global shortcuts"), sections["shortcuts"])
         for expected in ("Interface", "Startup", "Support"):
             self.assertIn(t(expected), sections["application"])
         self.assertNotIn(t("Reading aloud"), sections["application"])
+
+        drawers = {
+            page_id: [box.title() for box in drawer.findChildren(settings_ui.QGroupBox)]
+            for page_id, drawer in window._drawers.items()
+        }
+        self.assertEqual(set(drawers.keys()), {
+            "dictation", "meeting", "audio_file", "speak",
+            "audio_record", "screen_record", "screenshot",
+        })
         for expected in ("Recording", "Output", "Cleanup"):
-            self.assertIn(t(expected), sections["dictation"])
+            self.assertIn(t(expected), drawers["dictation"])
         for expected in ("Recording", "Minutes", "Minutes instruction"):
-            self.assertIn(t(expected), sections["meeting"])
+            self.assertIn(t(expected), drawers["meeting"])
         for expected in ("Options", "Audio file cleanup"):
-            self.assertIn(t(expected), sections["audio_file"])
-        self.assertIn(t("Reading aloud"), sections["speak"])
-        self.assertIn(t("Screenshot options"), sections["screenshot"])
+            self.assertIn(t(expected), drawers["audio_file"])
+        self.assertIn(t("Reading aloud"), drawers["speak"])
+        self.assertIn(t("Audio recording settings"), drawers["audio_record"])
+        self.assertIn(t("Screen recording settings"), drawers["screen_record"])
+        self.assertIn(t("Screenshot options"), drawers["screenshot"])
         window.select_section("audio_models")
         self.app.processEvents()
         self.assertFalse(window.ui_language.isVisibleTo(window))
@@ -1316,6 +1340,47 @@ class TestSettingsSmoke(unittest.TestCase):
         self.assertEqual(window.conf["tts_shortcut"], "")
         self.assertEqual(window.conf["tts_stop_shortcut"], "")
 
+    def test_maket_a_tool_drawers_toggle_and_audio_record_to_file_bridge(self):
+        window = self.window
+        window.resize(1040, 760)
+        window.show()
+        self.app.processEvents()
+
+        self.assertTrue(window.navigate_to("dictation"))
+        self.app.processEvents()
+        drawer = window._drawers["dictation"]
+        btn = window._drawer_buttons["dictation"]
+        self.assertFalse(drawer.isVisibleTo(window))
+        self.assertFalse(btn.isChecked())
+
+        self.assertTrue(window.open_tool_drawer("dictation", True))
+        self.app.processEvents()
+        self.assertTrue(drawer.isVisibleTo(window))
+        self.assertTrue(btn.isChecked())
+
+        self.assertTrue(window.open_tool_drawer("dictation", False))
+        self.app.processEvents()
+        self.assertFalse(drawer.isVisibleTo(window))
+        self.assertFalse(btn.isChecked())
+
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            sample = pathlib.Path(tmp.name) / "clip.wav"
+            sample.write_bytes(b"RIFFdemo")
+            self.assertTrue(window.navigate_to("audio_record"))
+            window.audio_rec_list.clear()
+            item = settings_ui.QListWidgetItem("clip.wav · 1 KB")
+            item.setData(settings_ui.Qt.ItemDataRole.UserRole, str(sample))
+            window.audio_rec_list.addItem(item)
+            window.audio_rec_list.setCurrentItem(item)
+            window._transcribe_audio_rec()
+            self.app.processEvents()
+            self.assertEqual(window.current_page(), "audio_file")
+            self.assertEqual(window.file_path, str(sample))
+            self.assertEqual(window.file_label.text(), "clip.wav")
+        finally:
+            tmp.cleanup()
+
 class TestTheWindowSurvivesABadAudioLibrary(unittest.TestCase):
     """The device rescan runs while the settings window is being built.
 
@@ -1350,7 +1415,7 @@ class TestTheWindowSurvivesABadAudioLibrary(unittest.TestCase):
              mock.patch.object(settings_ui.startup, "is_enabled", return_value=True):
             window = settings_ui.SettingsWindow(cfg.Config(), "wordarc toggle")
         try:
-            self.assertEqual(window.nav.count(), 6)
+            self.assertEqual(window.nav.count(), 8)
             self.assertEqual(window.mic.count(), 1)
             self.assertEqual(window.mic.currentData(), "")
             self.assertTrue(window.dictation_output.isReadOnly())
@@ -1639,3 +1704,35 @@ class TestDropdownsStayOnScreen(unittest.TestCase):
             self.assertEqual(plain, [], "a plain QComboBox is left unprotected")
         finally:
             window.deleteLater()
+
+    def test_failed_save_rolls_back_in_memory_conf_before_close(self):
+        tmp = tempfile.TemporaryDirectory()
+        root = pathlib.Path(tmp.name)
+        with mock.patch.object(cfg, "CONFIG_DIR", root / "cfg"), \
+             mock.patch.object(cfg, "CONFIG_FILE", root / "cfg" / "config.json"), \
+             mock.patch.object(cfg, "DATA_DIR", root / "data"), \
+             mock.patch.object(cfg, "HISTORY_FILE", root / "data" / "h.jsonl"), \
+             mock.patch.object(cfg, "MEETINGS_DIR", root / "data" / "m"), \
+             mock.patch.object(cfg, "MEETINGS_FILE", root / "data" / "m.jsonl"), \
+             mock.patch.object(cfg.credential_store, "read", return_value=""), \
+             mock.patch.object(cfg.credential_store, "read_all", return_value=[]), \
+             mock.patch.object(cfg.credential_store, "write_all"), \
+             mock.patch.object(settings_ui.audio, "list_sources", return_value=[]), \
+             mock.patch.object(settings_ui.audio, "refresh_devices"), \
+             mock.patch.object(settings_ui.audio, "list_monitors", return_value=[]), \
+             mock.patch.object(settings_ui.startup, "is_enabled", return_value=True):
+            conf = cfg.Config()
+            original_max = conf["max_seconds"]
+            window = settings_ui.SettingsWindow(conf, "wordarc toggle")
+            try:
+                window.max_seconds.setValue(original_max + 30)
+                with mock.patch.object(settings_ui.startup, "set_enabled",
+                                       side_effect=settings_ui.startup.StartupError("denied")), \
+                     mock.patch.object(settings_ui, "warn_box"):
+                    window._save()
+                self.assertEqual(conf["max_seconds"], original_max)
+                window.close()
+                self.assertEqual(cfg.Config()["max_seconds"], original_max)
+            finally:
+                window.deleteLater()
+                tmp.cleanup()

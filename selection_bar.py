@@ -750,7 +750,11 @@ class SelectionBar(QWidget):
         size = self.sizeHint()
         logical = _to_logical(rect)
         rows = [_to_logical(line) for line in lines] or [logical]
-        ref = self._anchor_row(rows, logical, anchor)
+        logical_anchor = (
+            _to_logical(QRect(anchor, QSize(1, 1))).topLeft()
+            if anchor is not None else None
+        )
+        ref = self._anchor_row(rows, logical, logical_anchor)
         screen = QGuiApplication.screenAt(ref.center())
         area = (screen.availableGeometry() if screen is not None
                 else QGuiApplication.primaryScreen().availableGeometry())
@@ -1072,25 +1076,61 @@ class SelectionBarController(QObject):
 
     # ---- escape ---------------------------------------------------------
     # The bar never has focus, so it cannot see Esc itself. While visible it
-    # watches Esc through a global hotkey that only observes: Win32 still
-    # delivers the keystroke to the focused app untouched — nothing is
-    # swallowed, and the watch starts and stops together with the bar.
+    # observes Esc without RegisterHotKey so Win32 still delivers the keystroke
+    # to the focused app untouched and never collides with dictation cancel.
 
     def _watch_escape(self, active: bool):
         if active and self._esc is None:
-            try:
-                import hotkey
-                watcher = hotkey.EvdevHotkey(self)
-                watcher.triggered.connect(
-                    lambda _name: self.bar.hide_bar())
-                if watcher.start({"cancel": "Escape"}):
-                    self._esc = watcher
-                    return
-            except Exception as exc:  # noqa: BLE001 - Esc simply will not work
-                log.info("escape watcher unavailable: %s", exc)
+            watcher = _EscapeWatcher(self)
+            watcher.triggered.connect(self.bar.hide_bar)
+            if watcher.start():
+                self._esc = watcher
+                return
+            watcher.deleteLater()
         if not active and self._esc is not None:
+            watcher, self._esc = self._esc, None
             try:
-                self._esc.stop()
+                watcher.stop()
             except Exception:  # noqa: BLE001 - best effort
                 pass
-            self._esc = None
+            if hasattr(watcher, "deleteLater"):
+                watcher.deleteLater()
+
+
+class _EscapeWatcher(QObject):
+    """Non-swallowing Escape observer backed by GetAsyncKeyState polling."""
+
+    triggered = pyqtSignal()
+    POLL_MS = 40
+    _VK_ESCAPE = 0x1B
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._timer = QTimer(self)
+        self._timer.setInterval(self.POLL_MS)
+        self._timer.timeout.connect(self._poll)
+        self._was_down = False
+
+    @staticmethod
+    def _escape_pressed() -> bool:
+        import sys
+        if sys.platform != "win32":
+            return False
+        import ctypes
+        return bool(ctypes.windll.user32.GetAsyncKeyState(_EscapeWatcher._VK_ESCAPE) & 0x8000)
+
+    def start(self) -> bool:
+        self._was_down = self._escape_pressed()
+        self._timer.start()
+        return True
+
+    def stop(self) -> None:
+        self._timer.stop()
+
+    def _poll(self) -> None:
+        down = self._escape_pressed()
+        if down and not self._was_down:
+            self._was_down = True
+            self.triggered.emit()
+        elif not down:
+            self._was_down = False

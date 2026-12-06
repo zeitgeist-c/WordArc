@@ -859,6 +859,89 @@ class TestOcrExtraction(unittest.TestCase):
         self.assertEqual(spoken, ["merhaba"])
         self.assertEqual(copied, ["merhaba"])
 
+    def test_active_window_rect_scales_physical_pixels_by_dpr(self):
+        controller = screenshot_capture.ScreenshotController(ScreenshotConfig())
+        self.addCleanup(controller.shutdown)
+        self.addCleanup(controller.deleteLater)
+        screen = mock.Mock()
+        screen.geometry.return_value = QRect(0, 0, 1280, 720)
+        screen.devicePixelRatio.return_value = 1.5
+        controller._screen = screen
+
+        import ctypes
+        def fake_get_rect(hwnd, ptr):
+            rect = ctypes.cast(ptr, ctypes.POINTER(ctypes.wintypes.RECT)).contents
+            rect.left, rect.top, rect.right, rect.bottom = 150, 300, 750, 900
+            return 1
+
+        with mock.patch.object(ctypes.windll.user32, "GetForegroundWindow", return_value=42), \
+             mock.patch.object(ctypes.windll.user32, "GetWindowRect", side_effect=fake_get_rect):
+            box = controller._active_window_rect()
+        self.assertEqual(box, QRect(100, 200, 400, 400))
+
+    def test_speak_capture_restores_helpers_even_when_owner_stays_hidden(self):
+        controller = screenshot_capture.ScreenshotController(ScreenshotConfig())
+        self.addCleanup(controller.shutdown)
+        self.addCleanup(controller.deleteLater)
+        helper = mock.Mock()
+        controller._helper_states = [(helper, True)]
+        image = QImage(20, 10, QImage.Format.Format_RGB32)
+        image.fill(QColor("white"))
+        with mock.patch.object(controller, "_enqueue_ocr"):
+            controller._on_overlay_speak(image)
+        helper.restore_after_capture.assert_called_once_with(True)
+
+    def test_region_overlay_record_button_emits_physical_rect_and_controller_forwards(self):
+        from PyQt6.QtGui import QPixmap
+        screen = mock.Mock()
+        screen.geometry.return_value = QRect(100, 50, 1280, 720)
+        screenshot = QPixmap(1920, 1080)  # DPR 1.5
+        screenshot.fill(QColor("white"))
+        selection = QRect(20, 40, 400, 200)
+        overlay = screenshot_capture.RegionOverlay(screen, screenshot, selection=selection)
+        self.addCleanup(overlay.deleteLater)
+
+        recorded = []
+        overlay.record_requested.connect(recorded.append)
+        overlay.record_button.click()
+        self.assertEqual(len(recorded), 1)
+        self.assertEqual(recorded[0], QRect(130, 110, 600, 300))
+
+        controller = screenshot_capture.ScreenshotController(ScreenshotConfig())
+        self.addCleanup(controller.shutdown)
+        self.addCleanup(controller.deleteLater)
+        forwarded = []
+        controller.record_region_requested.connect(forwarded.append)
+        helper = mock.Mock()
+        controller._helper_states = [(helper, True)]
+        controller._on_overlay_record(recorded[0])
+        self.assertEqual(forwarded, [recorded[0]])
+        helper.restore_after_capture.assert_called_once_with(True)
+
+    def test_start_for_target_picks_monitor_or_focuses_window(self):
+        controller = screenshot_capture.ScreenshotController(ScreenshotConfig())
+        self.addCleanup(controller.shutdown)
+        self.addCleanup(controller.deleteLater)
+        s0 = mock.Mock()
+        s1 = mock.Mock()
+        s1.geometry.return_value = QRect(1920, 0, 1920, 1080)
+        with mock.patch.object(screenshot_capture.QGuiApplication, "screens", return_value=[s0, s1]), \
+             mock.patch.object(controller, "_begin_capture_delay") as delay_mock:
+            controller.start_for_target("monitor", 1)
+        self.assertIs(controller._screen, s1)
+        self.assertEqual(controller._mode, "screen")
+        delay_mock.assert_called_once()
+
+        with mock.patch.object(screenshot_capture.window_targets, "focus_window", return_value=True) as focus_mock, \
+             mock.patch.object(screenshot_capture.window_targets, "get_window_rect", return_value=QRect(2000, 20, 800, 600)), \
+             mock.patch.object(screenshot_capture.QGuiApplication, "screenAt", return_value=s1), \
+             mock.patch.object(controller, "_begin_capture_delay") as delay_mock:
+            controller.start_for_target("window", 9999)
+        focus_mock.assert_called_once_with(9999)
+        self.assertEqual(controller._mode, "target_window")
+        self.assertEqual(controller._target_hwnd, 9999)
+        delay_mock.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

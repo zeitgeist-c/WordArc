@@ -108,6 +108,16 @@ class TestConfigLoadSave(unittest.TestCase):
         payload = json.loads(cfg.CONFIG_FILE.read_text(encoding="utf-8"))
         self.assertEqual(payload["gemini_api_key"], "legacy-plain")
 
+    def test_fits_type_rules_and_deepcopy_defaults(self):
+        self.assertTrue(cfg._fits(0.9, 1))
+        self.assertFalse(cfg._fits(0.9, True))
+        self.assertFalse(cfg._fits(10, True))
+        self.assertTrue(cfg._fits(True, False))
+        c1 = cfg.Config()
+        c2 = cfg.Config()
+        c1["settings_size"].append(999)
+        self.assertEqual(c2["settings_size"], [])
+
     def test_environment_key_is_used_only_without_stored_keys(self):
         with mock.patch.object(cfg.credential_store, "read_all",
                                return_value=["stored"]), \

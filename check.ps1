@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Python = "python",
     [switch]$Audit
 )
@@ -26,7 +26,7 @@ Invoke-Gate { & $Python -m pytest -q }
 
 Invoke-Gate { & $Python -m compileall -q . }
 
-Invoke-Gate { & $Python -c "import api, asset_cache, audio, audio_capture, brand, brand_migration, config, credential_store, cuda_libs, cuda_runtime, diagnostics, filetranscribe, hotkey, i18n, livespeech, localspeech, meeting, ocr, update, operation, overlay, paste, break_reminder, screenshot_capture, settings_ui, sounds, startup, theme, trayicon, vad, verbatim, wordarc, worker; print('all imports ok')" }
+Invoke-Gate { & $Python -c "import api, asset_cache, audio, audio_capture, audio_recorder, brand, brand_migration, config, credential_store, cuda_libs, cuda_runtime, diagnostics, filetranscribe, hotkey, i18n, livespeech, localspeech, meeting, ocr, update, operation, overlay, paste, break_reminder, screen_recorder, screenshot_capture, settings_ui, sounds, startup, theme, trayicon, vad, verbatim, window_targets, wordarc, worker; print('all imports ok')" }
 
 $Iss = Get-Content -LiteralPath (Join-Path $PSScriptRoot "installer\wordarc.iss") -Raw
 foreach ($marker in @('PrivilegesRequired=admin', 'UsePreviousAppDir=no', 'ArchitecturesInstallIn64BitMode=x64compatible', 'SetupLogging=yes', 'WORDARC_READY', 'CleanOldPortable', 'runasoriginaluser', 'OutputBaseFilename=WordArc-{#AppVersion}', 'GetEnv("WORDARC_VERSION")', 'GetEnv("WORDARC_VERSION_NUM")')) {
@@ -40,7 +40,7 @@ if ($Audit) {
     # large GUI wheels during every release build.
     Invoke-Gate { & $Python -m pip_audit -r requirements-lock.txt -r requirements-cuda.txt --no-deps --disable-pip `
         --vulnerability-service osv --timeout 15 --progress-spinner off }
-    # SBOM her iki çalışma zamanı dosyasını kapsar (yalnız lock değil).
+    # SBOM covers both runtime files (not only the lockfile).
     $SbomReq = Join-Path ([IO.Path]::GetTempPath()) "wordarc-sbom-requirements.txt"
     Get-Content requirements-lock.txt, requirements-cuda.txt | Set-Content $SbomReq
     Invoke-Gate { & $Python -m cyclonedx_py requirements $SbomReq `

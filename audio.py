@@ -80,6 +80,24 @@ def _open_portaudio_stream(**kwargs):
     return stream
 
 
+def _close_stream(stream):
+    """Stop and close a PortAudio or fallback stream without leaking handles."""
+    if stream is None:
+        return
+    stopper = getattr(stream, "stop", None)
+    if callable(stopper):
+        try:
+            stopper()
+        except Exception:
+            pass
+    closer = getattr(stream, "close", None)
+    if callable(closer) and closer != stopper:
+        try:
+            closer()
+        except Exception:
+            pass
+
+
 def has_active_capture():
     """Whether a PortAudio stream is running right now.
 
@@ -236,12 +254,8 @@ class Recorder(QObject, _CaptureBase):
         # timer interval of extra audio.
 
     def _stop_stream(self):
-        if self._stream is not None:
-            try:
-                self._stream.stop()
-            except Exception:
-                pass
-            self._stream = None
+        stream, self._stream = self._stream, None
+        _close_stream(stream)
 
     def cancel(self):
         self._cancelled = True
@@ -400,19 +414,19 @@ class LiveStreamer(QObject, _CaptureBase):
             return
         _chunk, peak, _rms = self._on_data(indata, frames, time_info, status)
         self.level.emit(peak)
-        self._pending.extend(_chunk)
+        chunks_to_emit = []
+        with self._lock:
+            self._pending.extend(_chunk)
+            while len(self._pending) >= self.PIECE_BYTES:
+                chunks_to_emit.append(bytes(self._pending[:self.PIECE_BYTES]))
+                del self._pending[:self.PIECE_BYTES]
         self._write_local(_chunk)
-        while len(self._pending) >= self.PIECE_BYTES:
-            self.chunk.emit(bytes(self._pending[:self.PIECE_BYTES]))
-            del self._pending[:self.PIECE_BYTES]
+        for piece in chunks_to_emit:
+            self.chunk.emit(piece)
 
     def _stop_stream(self):
-        if self._stream is not None:
-            try:
-                self._stream.stop()
-            except Exception:
-                pass
-            self._stream = None
+        stream, self._stream = self._stream, None
+        _close_stream(stream)
 
     def cancel(self):
         self._cancelled = True
@@ -484,6 +498,8 @@ class MeetingRecorder(QObject, _CaptureBase):
         self._frames = 0
         self._mic_stream = None
         self._sys_stream = None
+        self._has_sys = True
+        self._max_frames = 14400 * RATE
         self._writer_thread = None
         self._q = queue.Queue(maxsize=256)  # tuples (which_channel, bytes, peak)
         self._stopped_evt = threading.Event()
@@ -553,13 +569,7 @@ class MeetingRecorder(QObject, _CaptureBase):
                 self.failed.emit(
                     t("Could not open the microphone: {error}", error=reason))
                 return
-        if sys_dev is None:
-            try:
-                self._sys_stream = AudioCapture(RATE, CHUNK_FRAMES).open_loopback(
-                    self._fallback_sys_cb, system_target)
-            except Exception:
-                pass
-        else:
+        if sys_dev is not None:
             try:
                 self._sys_stream = _open_portaudio_stream(
                     samplerate=RATE, channels=1, dtype="int16",
@@ -567,10 +577,17 @@ class MeetingRecorder(QObject, _CaptureBase):
                     callback=lambda d, f, ti, s: self._sys_cb(d, f, ti, s))
             except Exception:
                 self._sys_stream = None
+        if self._sys_stream is None:
+            try:
+                self._sys_stream = AudioCapture(RATE, CHUNK_FRAMES).open_loopback(
+                    self._fallback_sys_cb, system_target)
+            except Exception:
+                self._sys_stream = None
                 # No system capture is not fatal — record a silent right channel.
+        self._has_sys = self._sys_stream is not None
         if self._sys_stream is None and system_target:
             self._cleanup_file()
-            self._mic_stream.stop()
+            _close_stream(self._mic_stream)
             self._mic_stream = None
             self._remove_partial()
             self.failed.emit(t("Could not start the system loopback"))
@@ -617,9 +634,26 @@ class MeetingRecorder(QObject, _CaptureBase):
         pending_m, pending_s = b"", b""
         last_m_peak, last_s_peak = 0.0, 0.0
         unmatched_since = None
+        has_sys = getattr(self, "_has_sys", True)
         # This take's own file: a newer recording may replace self._wav
         # while an overrunning writer still drains — never write into it.
         wav = self._wav
+
+        def _flush_mono(buf):
+            n = len(buf) & ~1
+            if not n:
+                return buf, False
+            left = array.array("h"); left.frombytes(buf[:n])
+            stereo = array.array("h", bytes(len(left) * 4))
+            stereo[0::2] = left
+            wav.writeframes(stereo.tobytes())
+            self._frames += n // 2
+            self.levels.emit(last_m_peak, 0.0)
+            if self._frames >= self._max_frames:
+                self.limit_reached.emit()
+                return buf[n:], True
+            return buf[n:], False
+
         try:
             # After stop() the streams are gone, so no new audio can arrive:
             # keep looping until the queued last blocks are written. The WAV
@@ -627,15 +661,20 @@ class MeetingRecorder(QObject, _CaptureBase):
             # while the writer is still running.
             while not self._stopped_evt.is_set() or not self._q.empty():
                 draining = self._stopped_evt.is_set()
+                timeout = 0.05 if (not has_sys and pending_m and not pending_s) else 0.2
                 try:
                     if draining:
                         which, b, peak = self._q.get_nowait()
                     else:
-                        which, b, peak = self._q.get(timeout=0.2)
+                        which, b, peak = self._q.get(timeout=timeout)
                 except queue.Empty:
+                    if not has_sys and pending_m and not pending_s:
+                        pending_m, hit_limit = _flush_mono(pending_m)
+                        if hit_limit:
+                            return
                     if draining:
                         break
-                    if (unmatched_since is not None
+                    if (has_sys and unmatched_since is not None
                             and time.monotonic() - unmatched_since
                             > CHANNEL_STALL_SECONDS):
                         raise OSError("one audio source stopped producing data")
@@ -646,13 +685,15 @@ class MeetingRecorder(QObject, _CaptureBase):
                 else:
                     pending_s += b
                     last_s_peak = peak
-                if pending_m and pending_s:
-                    unmatched_since = None
-                elif pending_m or pending_s:
-                    unmatched_since = unmatched_since or time.monotonic()
-                    if (not draining and time.monotonic() - unmatched_since
-                            > CHANNEL_STALL_SECONDS):
-                        raise OSError("one audio source stopped producing data")
+                    has_sys = True
+                if has_sys:
+                    if pending_m and pending_s:
+                        unmatched_since = None
+                    elif pending_m or pending_s:
+                        unmatched_since = unmatched_since or time.monotonic()
+                        if (not draining and time.monotonic() - unmatched_since
+                                > CHANNEL_STALL_SECONDS):
+                            raise OSError("one audio source stopped producing data")
                 n = min(len(pending_m), len(pending_s)) & ~1
                 if n:
                     left = array.array("h"); left.frombytes(pending_m[:n])
@@ -672,6 +713,8 @@ class MeetingRecorder(QObject, _CaptureBase):
                     if self._frames >= self._max_frames:
                         self.limit_reached.emit()
                         return
+            if not has_sys and pending_m and not pending_s:
+                _flush_mono(pending_m)
         except Exception:
             self._capture_failed()
 
@@ -699,23 +742,12 @@ class MeetingRecorder(QObject, _CaptureBase):
                 self._stop_complete.wait()
             return
         self._stop_complete.clear()
-        if self._mic_stream is not None:
-            try:
-                self._mic_stream.stop()
-            except Exception:
-                pass
-        if self._sys_stream is not None:
-            try:
-                closer = getattr(self._sys_stream, "stop", None) or getattr(
-                    self._sys_stream, "close", None)
-                if closer:
-                    closer()
-            except Exception:
-                pass
+        mic, self._mic_stream = self._mic_stream, None
+        sys_stream, self._sys_stream = self._sys_stream, None
+        _close_stream(mic)
+        _close_stream(sys_stream)
         self._stopped_evt.set()
         writer = self._writer_thread
-        self._mic_stream = None
-        self._sys_stream = None
         if writer is not None:
             # A fast drain can complete immediately. A delayed disk write
             # must not hold up the UI. Only application shutdown waits.

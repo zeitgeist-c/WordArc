@@ -899,5 +899,23 @@ class TestConfigDefaults(unittest.TestCase):
             self.assertIn(key, table, key)
 
 
+class TestDragRelease(unittest.TestCase):
+    def test_release_after_drag_does_not_raise(self):
+        from PyQt6.QtCore import QEvent, QPoint, QPointF
+        from PyQt6.QtGui import QMouseEvent
+        window = br.BreakWindow(conf=None)
+        try:
+            window._drag_offset = QPoint(5, 5)
+            event = QMouseEvent(QEvent.Type.MouseButtonRelease,
+                                QPointF(10, 10), QPointF(10, 10),
+                                Qt.MouseButton.LeftButton,
+                                Qt.MouseButton.LeftButton,
+                                Qt.KeyboardModifier.NoModifier)
+            window.mouseReleaseEvent(event)  # must not raise AttributeError
+            self.assertIsNone(window._drag_offset)
+        finally:
+            window.close()
+
+
 if __name__ == "__main__":
     unittest.main()

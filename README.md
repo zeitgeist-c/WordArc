@@ -2,7 +2,7 @@
 
 **Press `Ctrl+Space`, talk, press again. The text lands where you work — cleaned up.**
 
-WordArc is a Windows dictation and transcription tool. It records your microphone (and, in meeting mode, your system audio too), transcribes it locally or through Gemini, polishes the result with an AI cleanup pass, and pastes it into whatever window had focus. No cloud clipboard, no account, no background upload of your audio.
+WordArc is a Windows dictation, transcription, and capture tool. It records your microphone (and, in meeting mode, your system audio too), transcribes it locally or through Gemini, polishes the result with an AI cleanup pass, and pastes it into whatever window had focus. It also includes standalone audio recording, multi-mode screen recording, screenshot capture with OCR read-aloud, and a text selection toolbar. No cloud clipboard, no account, no background upload of your audio.
 
 ![WordArc · Dictation](./docs/screenshots/01-dictation.png)
 
@@ -16,10 +16,12 @@ WordArc is a Windows dictation and transcription tool. It records your microphon
   - [2. Meeting](#2-meeting)
   - [3. Audio file](#3-audio-file)
   - [4. Speak](#4-speak)
-  - [5. Screenshot](#5-screenshot)
-  - [6. Text selection toolbar](#6-text-selection-toolbar)
-  - [7. Settings](#7-settings)
-  - [8. Dark theme](#8-dark-theme)
+  - [5. Audio recording](#5-audio-recording)
+  - [6. Screen recording](#6-screen-recording)
+  - [7. Screenshot](#7-screenshot)
+  - [8. Text selection toolbar](#8-text-selection-toolbar)
+  - [9. Settings](#9-settings)
+  - [10. Dark theme](#10-dark-theme)
 - [Install](#install)
 - [Command line](#command-line)
 - [Build from source](#build-from-source)
@@ -39,7 +41,9 @@ WordArc is a Windows dictation and transcription tool. It records your microphon
 | **Meeting mode** | microphone + system audio via WASAPI loopback, minutes-grade output |
 | **Audio file transcription** | any file ffmpeg can read, with timestamps and `.srt` export |
 | **Read aloud** | text-to-speech with speed and format control, saveable to a file |
-| **Screenshot capture** | `Ctrl+Alt+S` region select, OCR read-aloud, clipboard, PNG/JPEG |
+| **Audio recording** | standalone microphone, system audio, or mixed stereo capture in WAV, MP3, or Opus with pause/resume |
+| **Screen recording** | single screen, dual screen (side by side, separate files, or picture-in-picture), window, browser tab, or custom area with pause/resume |
+| **Screenshot capture** | `Ctrl+Alt+S` region select, specific screen/window target picker, OCR read-aloud, clipboard, PNG/JPEG/JPEG XL |
 | **Text selection toolbar** | select text in any app: copy, translate to Turkish, explain, summarise |
 | **Cleanup pass** | an AI model removes filler words, fixes punctuation and keeps meaning |
 | **Local or cloud** | whisper on CPU/CUDA/Vulkan, Gemini batch or instant — your choice per mode |
@@ -48,6 +52,8 @@ WordArc is a Windows dictation and transcription tool. It records your microphon
 ---
 
 ## Screens, one by one
+
+The left rail groups WordArc into three sections — **Writing & Voice**, **Record & Screen**, and **System**. Each tool page opens its own contextual settings drawer from the top-right settings button, while shared options live under **Settings**.
 
 ### 1. Dictation
 
@@ -62,8 +68,8 @@ The default page, built around one button.
 - **Clean the transcript with a model** — when on, the raw transcript goes through the cleanup pass before it is pasted.
 - **Paste the text into the focused window** — when off, the result stays in WordArc for you to copy manually.
 - **Lower background audio while dictating** — when on, the speaker/headphone volume drops while you record (adjustable `Reduction`, 80% by default) and returns as soon as recording ends. Playback keeps playing. It stays off while a meeting records.
-- `Latest dictation` — the final text; `History` keeps previous dictations (`Store dictation history on computer`, off by default).
-- `Copy`, `Delete selected`, `Clear history`, `Reload`. `Save` writes the page's settings.
+- `Latest dictation` — the final text; `History` keeps previous dictations (`Store dictation history on this computer`, off by default).
+- `Copy`, `Delete selected`, `Clear history`, `Reload`. `Dictation settings` opens the contextual drawer for recording limits, output behaviour, and translation options; `Save` writes changes.
 
 **Why two steps.** Recording and transcription are separate: the recording finishes first, then transcription runs, then cleanup runs. If cleanup fails you still have the raw transcript — WordArc never discards the transcription because the polish step broke.
 
@@ -78,9 +84,9 @@ Records both sides of a call without asking anyone to share their screen.
 - **Meeting audio source** — `Current output` captures what you hear through WASAPI loopback, so the other participants are recorded even on headphones.
 - **Who is talking** — speaker labels for you and the other side, one name per line.
 - `Minutes` — one entry per recording, timestamped (`No meetings yet.` until the first one).
-- `Copy`, `Write it up`, `Open the folder`, `Delete selected`, `Reload`.
+- `Copy`, `Write it up`, `Open the folder`, `Open recording`, `Delete selected`, `Reload`. `Meeting settings` opens the contextual drawer for max length, audio retention, minutes model, and minutes instructions.
 
-**Audio handling.** The recording is written to `%LOCALAPPDATA%\WordArc\` and deleted after a successful transcription by default. If transcription fails, the audio stays so you can retry — nothing is silently thrown away.
+**Audio handling.** The recording is written to `%LOCALAPPDATA%\WordArc\meetings\` and deleted after a successful transcription by default. If transcription fails, the audio stays so you can retry — nothing is silently thrown away.
 
 ### 3. Audio file
 
@@ -88,9 +94,8 @@ Records both sides of a call without asking anyone to share their screen.
 
 Transcribe an existing recording instead of a live one.
 
-- `Choose file...` — pick the audio file.
-- **Add timestamps** — prefix each segment with its offset.
-- **Run through the cleanup model afterwards** — same polish pass as dictation.
+- `Choose file…` — pick the audio or video file.
+- `Audio file settings` opens the drawer for **Add timestamps** and **Run the cleanup model afterwards** with subtitle-specific rules.
 - `Transcribe`, `Stop` — the stop is cooperative; a partial transcript is kept.
 - `Copy`, `Save as .txt`, `Save as .srt` — subtitle export uses the timestamps.
 
@@ -102,56 +107,84 @@ Long files stream: the progress bar advances and the partial text appears while 
 
 Text-to-speech, in the same window.
 
-- **Text to read** — paste or type anything.
-- Format (`opus`, `mp3`, `wav`) and playback speed.
-- `Read aloud`, `Stop`, `Save audio...` — writes the rendered speech to a file.
+- **Text to read** — paste or type anything, or queue text/PDF files under `Files`.
+- Format (`opus`, `mp3`, `wav`), playback speed, autoplay, and read/stop shortcuts live in `Speak settings`.
+- `Read aloud`, `Stop`, `Save audio…` — writes the rendered speech to a file.
 
 The voice models are vendored into the build, so this tab works offline.
 
-### 5. Screenshot
+### 5. Audio recording
+
+![Audio recording](./docs/screenshots/10-audio-recording.png)
+
+Record microphone, system audio, or both directly to a file.
+
+- **Source** — `Microphone`, `System audio`, or `Microphone and system` (mixed stereo).
+- **Format** — `WAV`, `MP3`, or `OPUS` (encoded through the bundled ffmpeg).
+- `Start recording`, `Pause` / `Resume`, and `Cancel` — live elapsed counter and system tray controls.
+- `Recordings` — list of saved captures with `Open`, `Transcribe` (sends the recording straight to the Audio file tab), `Open the folder`, `Delete selected`, and `Reload`.
+- `Audio recording settings` opens the drawer for the save folder and optional global shortcut.
+
+### 6. Screen recording
+
+![Screen recording](./docs/screenshots/11-screen-recording.png)
+
+Capture screen video with optional system audio and microphone mixing.
+
+- **Capture mode** — `Single screen`, `Dual screen` (`Side by side`, `Separate files`, or `Picture in picture`), `Window`, `Browser tab` (with optional `Crop browser toolbar (page only)`), or `Custom area`.
+- **Recording** — `Start recording`, `Pause` / `Resume`, `Cancel`, `Include system audio`, `Include microphone`, and `Frame rate` (`24`, `30`, or `60 FPS`).
+- A small capture-excluded floating HUD stays visible during active recording with live duration, pause/resume, and stop controls.
+- `Screen recording settings` opens the drawer for container format (`MP4`, `MKV`, `WEBM`), cursor visibility, save folder, and optional global shortcut.
+
+### 7. Screenshot
 
 ![Screenshot](./docs/screenshots/05-screenshot.png)
 
 Capture and reuse what is on screen.
 
-- `Select area...` — the same action as the global `Ctrl+Alt+S`.
+- `Select area…` — the same action as the global `Ctrl+Alt+S`.
+- `Record area as video` — select a region and jump straight into custom-area screen recording.
 - `Convert to audio and read` — OCR the capture and speak the text.
-- `Capture this screen`, `Capture active window`.
+- `Capture this screen`, `Capture active window`, and **Specific screen or window** (`Target type`: `Open window` or `Screen`, `Reload`, `Capture selected`).
 - **Capture shortcut** field — the global capture hotkey.
-- **Save folder** with `Choose folder...`, and an image format selector (`PNG`).
+- `Screenshot settings` opens the drawer for **Save folder** and **Image format** (`PNG`, `JPEG`, `JPEG XL (.jxl)`).
 
 Captures stay local. Nothing is uploaded for the read-aloud path — the OCR runs on your machine.
 
-### 6. Text selection toolbar
+### 8. Text selection toolbar
 
 Select text in any application and a small toolbar appears next to it: copy, translate to Turkish, explain, summarise. Copy writes straight to the clipboard and works offline; the three AI actions show the answer in a small window whose own Copy button is the only path to the clipboard. Password fields and empty selections are skipped quietly, and the toolbar never steals focus from the application you selected in. Enable it under Settings → Application → `Text selection bar` (off by default).
 
-### 7. Settings
+### 9. Settings
 
 ![Settings](./docs/screenshots/06-settings.png)
 
-Nine sections down the left: four shared ones, then one per tool.
+Five shared sections under **Settings** (tool-specific options live in each tool's contextual settings drawer):
 
 **Audio and models**
 - **Where it runs** — `Batch Transcription (Gemini)`, `Instant Transcription (Gemini)` or `Local (this computer)`.
 - **Cloud model** — the transcription model, with `Fetch model list`.
 - **Transcript cleanup** — one polish pass shared by dictation, meeting and audio files: model, `Fetch model list`, `Thinking` (`Model's own default`, or forced on/off).
 
-**Text and terms** — custom vocabulary and replacements, so names and jargon survive transcription.
+**Text and terms** — cleanup rules and custom vocabulary (`Names and terms`), so names and jargon survive transcription.
 
 **API keys** — stored in Windows Credential Manager under `WordArc/GeminiApiKey`, never in `config.json`. Usage counters (`Used today`, `All time`), test, reorder and one slot per row.
 
 ![API keys](./docs/screenshots/09-api-keys.png)
 
-**Application** — theme, interface language (13 languages, English default), startup behaviour, tray behaviour, and the text selection bar.
+**Shortcuts** — unified summary of active global shortcuts across tools with one-click `Edit` jumps to each tool's drawer.
+
+**Application** — theme, interface language (13 languages, English default), startup behaviour, tray behaviour, break reminder, and the text selection bar.
 
 `Save` writes the settings. Changes that affect a running recording take effect on the next one, never mid-recording.
 
-### 8. Dark theme
+### 10. Dark theme
 
 ![Dark theme — dictation](./docs/screenshots/07-dictation-dark.png)
 
 ![Dark theme — meeting](./docs/screenshots/08-meeting-dark.png)
+
+![Dark theme — screen recording](./docs/screenshots/12-screen-recording-dark.png)
 
 Dark, light or `System` (follows the Windows setting). Every panel, table, status colour and disabled state is drawn for both themes; the layout does not shift when you switch.
 
@@ -160,7 +193,7 @@ Dark, light or `System` (follows the Windows setting). Every panel, table, statu
 ## Install
 
 1. Download `WordArc-<version>.exe` from [Releases](https://github.com/zeitgeist-c/WordArc/releases/latest).
-2. Run it. It installs to `Program Files\WordArc` with an administrator prompt; the installer is roughly 500 MB.
+2. Run it. It installs to `Program Files\WordArc` with an administrator prompt; the installer is roughly 320 MB.
 3. Settings opens on first launch. Enter your Gemini API key, or select a local model.
 4. Press `Ctrl+Space`, talk, press again.
 
@@ -195,9 +228,7 @@ Checks and packaging:
 .\build.ps1
 ```
 
-`check.ps1` runs pytest, `compileall` and an import check over every module. `build.ps1` verifies the pinned FFmpeg binary, runs the tests, audits dependencies, emits `sbom.json`, renders the deterministic icon, vendors the TTS weights, and produces the installer through PyInstaller + Inno Setup.
-
-`build.ps1 -Cuda` additionally prepares and verifies the NVIDIA DLL set; without the flag the package carries the CPU and Vulkan engines only.
+`check.ps1` runs pytest, `compileall`, an import check over every module, and Inno installer marker verification. `build.ps1` verifies the pinned FFmpeg binary, runs the tests, audits dependencies, emits `sbom.json`, renders the deterministic icon, vendors the TTS weights, embeds the on-demand CUDA runtime pins (use `-CpuOnly` to omit CUDA pins), and produces the installer through PyInstaller + Inno Setup.
 
 ## Speech engines
 
@@ -213,7 +244,7 @@ Checks and packaging:
 ## Data and privacy
 
 - Settings: `%APPDATA%\WordArc\config.json`
-- Recordings, meetings, diagnostics, downloaded models: `%LOCALAPPDATA%\WordArc\` — speech models under `whisper`, GPU runtime under `cuda`. The installer and uninstaller never touch these.
+- Recordings, meetings, audio/screen captures, diagnostics, downloaded models: `%LOCALAPPDATA%\WordArc\` — speech models under `whisper`, GPU runtime under `cuda`, audio captures under `audio_recordings`, screen captures under `screen_recordings`. The installer and uninstaller never touch these.
 - Gemini key: Windows Credential Manager, `WordArc/GeminiApiKey`.
 - History is **off** by default. When enabled it is plain local text files.
 - Successful meeting audio is deleted by default.
@@ -222,22 +253,29 @@ Checks and packaging:
 ## Project structure
 
 ```text
-wordarc.py             tray app, CLI, single-instance IPC
-worker.py              dictation pipeline
-meeting.py             meeting pipeline
-audio.py, audio_capture.py   microphone and WASAPI loopback capture
-settings_ui.py         rail-navigation settings window
-screenshot_capture.py  region and full-screen capture, local preview
-hotkey.py              global hotkeys
-api.py, cleanup         Gemini client and the cleanup pass
-filetranscribe.py      audio-file transcription
-livespeech.py          read-aloud
-engine_discovery.py    local model discovery and selection
-cuda_*.py, cuda_libs.py  CUDA detection, recovery and DLL staging
+wordarc.py                 tray app, CLI, single-instance IPC
+worker.py                  dictation pipeline
+meeting.py                 meeting pipeline
+audio.py, audio_capture.py microphone and WASAPI loopback capture
+audio_recorder.py          standalone audio recorder (WAV/MP3/Opus)
+screen_recorder.py         multi-mode screen recorder and floating HUD
+window_targets.py          monitor, window, and browser tab enumeration
+settings_ui.py             grouped navigation window and contextual settings drawers
+screenshot_capture.py      region, window, and screen capture, local preview
+screenshot_editor.py       in-place screenshot annotation and export
+selection_bar.py           global text selection toolbar
+break_reminder.py          optional break reminder
+hotkey.py                  global hotkeys
+api.py                     Gemini client and cleanup pass
+filetranscribe.py          audio-file transcription
+livespeech.py, tts_ema.py  offline Turkish text-to-speech
+engine_discovery.py        local model discovery and selection
+cuda_*.py, cuda_libs.py    CUDA detection, recovery and DLL staging
+vulkan_*.py                whisper.cpp Vulkan discovery and execution
 brand.py, theme.py, i18n.py  identity, theming, 13-language strings
-assets/brand           canonical SVG sources and icon build
-tools/                 packaging, verification and screenshot harnesses
-tests/                 pytest suite
+assets/brand               canonical SVG sources and icon build
+tools/                     packaging, verification and screenshot harnesses
+tests/                     pytest suite
 ```
 
 ## Troubleshooting

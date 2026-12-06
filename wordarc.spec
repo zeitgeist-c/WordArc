@@ -64,7 +64,8 @@ hiddenimports = ['unicodedata', 'soundcard', 'faster_whisper', 'ctranslate2',
                   'normalizer_tr',
                   # PDF text for the Speak tab (fitz is imported lazily).
                   'fitz',
-                  'av', 'av.audio.resampler', 'screenshot_capture', 'screenshot_editor',
+                  'av', 'av.audio.resampler', 'audio_recorder', 'screen_recorder',
+                  'window_targets', 'screenshot_capture', 'screenshot_editor',
                   # RapidOCR (ocr.py primary engine). Its ONNX inference engine
                   # is picked by name at runtime, so plain analysis misses it;
                   # cv2 is the headless wheel (no Qt/GUI conflict).

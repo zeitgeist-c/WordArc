@@ -506,6 +506,29 @@ class TestMicFailureDiagnostics(unittest.TestCase):
         finally:
             recorder.cancel()
 
+    def test_writer_silent_right_channel_writes_without_stalling(self):
+        import array
+        recorder = audio.MeetingRecorder()
+        recorder._has_sys = False
+        recorder._wav = mock.Mock()
+        mic = array.array("h", [10, 20, 30]).tobytes()
+        recorder._q = mock.Mock()
+        recorder._q.get.side_effect = [("m", mic, 0.5), queue.Empty(), KeyboardInterrupt]
+        with mock.patch.object(audio, "CHANNEL_STALL_SECONDS", 0):
+            try:
+                recorder._writer()
+            except KeyboardInterrupt:
+                pass
+        self.assertFalse(recorder._error_reported)
+        written = recorder._wav.writeframes.call_args[0][0]
+        self.assertEqual(array.array("h", written).tolist(), [10, 0, 20, 0, 30, 0])
+
+    def test_close_stream_calls_stop_and_close(self):
+        stream = mock.Mock()
+        audio._close_stream(stream)
+        stream.stop.assert_called_once_with()
+        stream.close.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

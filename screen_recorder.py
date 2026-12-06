@@ -1,0 +1,750 @@
+"""Multi-mode screen recorder (screen, dual screen, window, tab, region)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import logging
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from PyQt6.QtCore import QObject, QPoint, QRect, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter
+from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
+                             QWidget)
+
+import audio_recorder
+import config as cfg
+import ffmpeg_path
+import theme
+import window_targets
+from i18n import t
+
+_log = logging.getLogger("wordarc.screen_recorder")
+
+SCREEN_MODES = ("screen", "dual_screen", "window", "tab", "region")
+DUAL_LAYOUTS = ("side_by_side", "separate", "pip")
+VIDEO_FORMATS = ("mp4", "mkv", "webm")
+FPS_OPTIONS = (24, 30, 60)
+
+_WDA_EXCLUDEFROMCAPTURE = 0x00000011
+
+
+def default_video_dir(conf=None) -> pathlib.Path:
+    custom = str((conf or {}).get("screen_record_directory", "") or "").strip()
+    root = pathlib.Path(custom) if custom else pathlib.Path(cfg.SCREEN_RECORDINGS_DIR)
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def list_recordings(directory: str | os.PathLike | None = None) -> list[dict]:
+    """Return recorded video files sorted newest first."""
+    folder = pathlib.Path(directory) if directory else pathlib.Path(cfg.SCREEN_RECORDINGS_DIR)
+    if not folder.is_dir():
+        return []
+    rows = []
+    for entry in folder.iterdir():
+        if not entry.is_file():
+            continue
+        if entry.suffix.lower() not in (".mp4", ".mkv", ".webm"):
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        rows.append({
+            "path": str(entry),
+            "name": entry.name,
+            "size": st.st_size,
+            "mtime": st.st_mtime,
+        })
+    rows.sort(key=lambda r: r["mtime"], reverse=True)
+    return rows
+
+
+def even_dim(value: int) -> int:
+    """Round down to an even >= 2 integer required by yuv420p encoders."""
+    return max(2, int(value) & ~1)
+
+
+def codec_args(output_format: str) -> list[str]:
+    fmt = (output_format or "mp4").lower()
+    if fmt == "webm":
+        return ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6", "-crf", "30", "-b:v", "0", "-pix_fmt", "yuv420p"]
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]
+
+
+def audio_codec_args(output_format: str) -> list[str]:
+    fmt = (output_format or "mp4").lower()
+    if fmt == "webm":
+        return ["-c:a", "libopus", "-b:a", "128k"]
+    return ["-c:a", "aac", "-b:a", "160k"]
+
+
+def _gdigrab_region_input(x: int, y: int, width: int, height: int, fps: int, draw_cursor: bool) -> list[str]:
+    return [
+        "-f", "gdigrab",
+        "-framerate", str(fps),
+        "-draw_mouse", "1" if draw_cursor else "0",
+        "-offset_x", str(int(x)),
+        "-offset_y", str(int(y)),
+        "-video_size", f"{even_dim(width)}x{even_dim(height)}",
+        "-i", "desktop",
+    ]
+
+
+def build_ffmpeg_commands(
+    exe: str,
+    mode: str,
+    output_paths: list[str],
+    *,
+    fps: int = 30,
+    output_format: str = "mp4",
+    draw_cursor: bool = True,
+    monitors: list[window_targets.MonitorTarget] | None = None,
+    monitor_index: int = 0,
+    dual_layout: str = "side_by_side",
+    dual_indices: tuple[int, int] = (0, 1),
+    hwnd: int = 0,
+    region_rect: QRect | None = None,
+    use_ddagrab: bool = False,
+) -> list[list[str]]:
+    """Build one or two FFmpeg CLI commands for a recording segment."""
+    fps = int(fps) if int(fps) in FPS_OPTIONS else 30
+    fmt = (output_format or "mp4").lower()
+    if fmt not in VIDEO_FORMATS:
+        fmt = "mp4"
+    v_codec = codec_args(fmt)
+    common_head = [exe, "-y", "-hide_banner", "-loglevel", "error"]
+    monitors = list(monitors or [])
+
+    if mode == "screen":
+        m = monitors[monitor_index] if 0 <= monitor_index < len(monitors) else (monitors[0] if monitors else None)
+        if use_ddagrab and m is not None:
+            src = [
+                "-filter_complex",
+                f"ddagrab=output_idx={m.index}:framerate={fps}:draw_mouse={1 if draw_cursor else 0},"
+                "hwdownload,format=bgra,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[v]",
+                "-map", "[v]",
+            ]
+            return [[*common_head, *src, *v_codec, output_paths[0]]]
+        if m is not None:
+            inp = _gdigrab_region_input(m.x, m.y, m.width, m.height, fps, draw_cursor)
+        else:
+            inp = ["-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1" if draw_cursor else "0", "-i", "desktop"]
+        return [[*common_head, *inp, "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", *v_codec, output_paths[0]]]
+
+    if mode == "dual_screen":
+        if len(monitors) < 2:
+            # Fall back cleanly to single screen if only 1 monitor is present.
+            return build_ffmpeg_commands(
+                exe, "screen", output_paths[:1],
+                fps=fps, output_format=fmt, draw_cursor=draw_cursor,
+                monitors=monitors, monitor_index=0, use_ddagrab=False,
+            )
+        i1, i2 = dual_indices
+        m1 = monitors[i1] if 0 <= i1 < len(monitors) else monitors[0]
+        m2 = monitors[i2] if 0 <= i2 < len(monitors) else monitors[1]
+        if dual_layout == "separate":
+            cmds = []
+            for idx, m in enumerate((m1, m2)):
+                out = output_paths[idx] if idx < len(output_paths) else output_paths[0]
+                inp = _gdigrab_region_input(m.x, m.y, m.width, m.height, fps, draw_cursor)
+                cmds.append([*common_head, *inp, "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", *v_codec, out])
+            return cmds
+        inp1 = _gdigrab_region_input(m1.x, m1.y, m1.width, m1.height, fps, draw_cursor)
+        inp2 = _gdigrab_region_input(m2.x, m2.y, m2.width, m2.height, fps, draw_cursor)
+        if dual_layout == "pip":
+            pip_w = even_dim(max(160, round(m1.width * 0.25)))
+            fg = (
+                f"[1:v]scale={pip_w}:-2[pip];"
+                f"[0:v][pip]overlay=W-w-20:H-h-20,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[v]"
+            )
+            return [[*common_head, *inp1, *inp2, "-filter_complex", fg, "-map", "[v]", *v_codec, output_paths[0]]]
+        # Default: side_by_side
+        target_h = even_dim(m1.height)
+        fg = (
+            f"[0:v]scale=-2:{target_h}[v0];"
+            f"[1:v]scale=-2:{target_h}[v1];"
+            "[v0][v1]hstack=inputs=2,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[v]"
+        )
+        return [[*common_head, *inp1, *inp2, "-filter_complex", fg, "-map", "[v]", *v_codec, output_paths[0]]]
+
+    if mode == "window":
+        if hwnd:
+            inp = [
+                "-f", "gdigrab",
+                "-framerate", str(fps),
+                "-draw_mouse", "1" if draw_cursor else "0",
+                "-i", f"hwnd=0x{int(hwnd):x}",
+            ]
+            return [[*common_head, *inp, "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", *v_codec, output_paths[0]]]
+        if region_rect is not None:
+            inp = _gdigrab_region_input(region_rect.x(), region_rect.y(), region_rect.width(), region_rect.height(), fps, draw_cursor)
+            return [[*common_head, *inp, *v_codec, output_paths[0]]]
+
+    if mode in ("tab", "region"):
+        if region_rect is not None and region_rect.width() >= 2 and region_rect.height() >= 2:
+            inp = _gdigrab_region_input(
+                region_rect.x(), region_rect.y(),
+                region_rect.width(), region_rect.height(),
+                fps, draw_cursor,
+            )
+            return [[*common_head, *inp, *v_codec, output_paths[0]]]
+        if hwnd:
+            inp = [
+                "-f", "gdigrab",
+                "-framerate", str(fps),
+                "-draw_mouse", "1" if draw_cursor else "0",
+                "-i", f"hwnd=0x{int(hwnd):x}",
+            ]
+            return [[*common_head, *inp, "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", *v_codec, output_paths[0]]]
+
+    inp = ["-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1" if draw_cursor else "0", "-i", "desktop"]
+    return [[*common_head, *inp, "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", *v_codec, output_paths[0]]]
+
+
+def _stop_ffmpeg_process(proc: subprocess.Popen, timeout: float = 6.0) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        if proc.stdin is not None:
+            proc.stdin.write(b"q\n")
+            proc.stdin.flush()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=timeout)
+        return
+    except Exception:
+        pass
+    try:
+        proc.terminate()
+        proc.wait(timeout=2.0)
+        return
+    except Exception:
+        pass
+    try:
+        proc.kill()
+        proc.wait(timeout=1.0)
+    except Exception:
+        pass
+
+
+def _finalize_stream(
+    exe: str,
+    segments: list[str],
+    audio_wav: str | None,
+    dest_path: str,
+    output_format: str,
+    workdir: str,
+) -> str:
+    """Concatenate segments (if paused/resumed) and mux optional audio."""
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    valid_segments = [s for s in segments if os.path.isfile(s) and os.path.getsize(s) > 0]
+    if not valid_segments:
+        raise OSError(t("No video frames were captured."))
+
+    if len(valid_segments) == 1:
+        merged_video = valid_segments[0]
+    else:
+        concat_txt = os.path.join(workdir, "concat.txt")
+        with open(concat_txt, "w", encoding="utf-8") as fh:
+            for seg in valid_segments:
+                escaped = seg.replace("'", "'\\''")
+                fh.write(f"file '{escaped}'\n")
+        merged_video = os.path.join(workdir, f"merged.{output_format}")
+        proc = subprocess.run(
+            [exe, "-y", "-hide_banner", "-loglevel", "error",
+             "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", merged_video],
+            capture_output=True, text=True, timeout=300, creationflags=creationflags,
+        )
+        if proc.returncode != 0 or not os.path.isfile(merged_video):
+            raise OSError((proc.stderr or proc.stdout or f"concat exited {proc.returncode}").strip())
+
+    if audio_wav and os.path.isfile(audio_wav) and os.path.getsize(audio_wav) > 44:
+        cmd = [
+            exe, "-y", "-hide_banner", "-loglevel", "error",
+            "-i", merged_video, "-i", audio_wav,
+            "-c:v", "copy", *audio_codec_args(output_format),
+            "-shortest", dest_path,
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, creationflags=creationflags)
+        if proc.returncode != 0 or not os.path.isfile(dest_path):
+            _log.warning("video/audio mux failed (%s); keeping video track only", proc.stderr)
+            shutil.copy2(merged_video, dest_path)
+    else:
+        if os.path.abspath(merged_video) != os.path.abspath(dest_path):
+            shutil.move(merged_video, dest_path)
+    return dest_path
+
+
+class ScreenRecorder(QObject):
+    """Manage FFmpeg screen recording across 5 customizable capture modes."""
+
+    state_changed = pyqtSignal(str)     # idle | recording | paused | saving
+    elapsed = pyqtSignal(float)
+    paused_changed = pyqtSignal(bool)
+    stopped = pyqtSignal(list, float)   # saved_paths, duration_seconds
+    failed = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._state = "idle"
+        self._procs: list[subprocess.Popen] = []
+        self._segments_by_stream: list[list[str]] = []
+        self._workdir = ""
+        self._dest_paths: list[str] = []
+        self._audio_rec: audio_recorder.AudioRecorder | None = None
+        self._audio_wav: str = ""
+        self._audio_finished_evt = threading.Event()
+        self._audio_finished_evt.set()
+        self._params: dict = {}
+        self._segment_idx = 0
+        self._elapsed_base = 0.0
+        self._segment_started = 0.0
+        self._ticker = QTimer(self)
+        self._ticker.setInterval(250)
+        self._ticker.timeout.connect(self._tick)
+        self._lock = threading.Lock()
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @property
+    def active(self) -> bool:
+        return self._state in ("recording", "paused")
+
+    @property
+    def paused(self) -> bool:
+        return self._state == "paused"
+
+    def elapsed_seconds(self) -> float:
+        if self._state == "recording":
+            return self._elapsed_base + max(0.0, time.monotonic() - self._segment_started)
+        return self._elapsed_base
+
+    def _set_state(self, value: str) -> None:
+        self._state = value
+        self.state_changed.emit(value)
+
+    def _tick(self) -> None:
+        if self._state == "recording":
+            self.elapsed.emit(self.elapsed_seconds())
+            for proc in list(self._procs):
+                if proc.poll() is not None and proc.returncode != 0:
+                    err = ""
+                    try:
+                        err = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
+                    except Exception:
+                        pass
+                    self._abort_on_error(err or t("Screen recording stopped unexpectedly."))
+                    return
+
+    def start(
+        self,
+        *,
+        mode: str = "screen",
+        monitors: list[window_targets.MonitorTarget] | None = None,
+        monitor_index: int = 0,
+        dual_layout: str = "side_by_side",
+        dual_indices: tuple[int, int] = (0, 1),
+        hwnd: int = 0,
+        tab_title: str = "",
+        crop_tab: bool = True,
+        region_rect: QRect | None = None,
+        fps: int = 30,
+        output_format: str = "mp4",
+        draw_cursor: bool = True,
+        include_mic: bool = False,
+        include_system: bool = False,
+        mic_target: str = "",
+        system_target: str = "",
+        output_dir: str | os.PathLike | None = None,
+    ) -> bool:
+        if self._state != "idle":
+            return False
+        try:
+            exe = ffmpeg_path.ffmpeg()
+        except FileNotFoundError as exc:
+            self.failed.emit(str(exc))
+            return False
+
+        mode = mode if mode in SCREEN_MODES else "screen"
+        fmt = (output_format or "mp4").lower()
+        if fmt not in VIDEO_FORMATS:
+            fmt = "mp4"
+        dual_layout = dual_layout if dual_layout in DUAL_LAYOUTS else "side_by_side"
+        monitors = monitors if monitors is not None else window_targets.list_monitors()
+
+        if mode == "window" and hwnd:
+            window_targets.focus_window(hwnd)
+            if region_rect is None:
+                region_rect = window_targets.get_window_rect(hwnd)
+        elif mode == "tab" and hwnd:
+            rect = window_targets.focus_browser_tab(hwnd, tab_title)
+            if crop_tab and region_rect is None:
+                # Re-query tab viewport if not supplied directly.
+                for tab in window_targets.list_browser_tabs():
+                    if tab.hwnd == hwnd and (not tab_title or tab.tab_title == tab_title):
+                        region_rect = tab.viewport_rect
+                        break
+            if region_rect is None:
+                region_rect = rect
+
+        folder = pathlib.Path(output_dir) if output_dir else default_video_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        mode_tag = {
+            "screen": "screen",
+            "dual_screen": "dual",
+            "window": "window",
+            "tab": "tab",
+            "region": "region",
+        }.get(mode, "screen")
+
+        if mode == "dual_screen" and dual_layout == "separate" and len(monitors) >= 2:
+            self._dest_paths = [
+                str(folder / f"video_{stamp}_{mode_tag}_1.{fmt}"),
+                str(folder / f"video_{stamp}_{mode_tag}_2.{fmt}"),
+            ]
+            self._segments_by_stream = [[], []]
+        else:
+            self._dest_paths = [str(folder / f"video_{stamp}_{mode_tag}.{fmt}")]
+            self._segments_by_stream = [[]]
+
+        self._workdir = tempfile.mkdtemp(prefix="wordarc-vid-", dir=str(folder))
+        self._segment_idx = 0
+        self._elapsed_base = 0.0
+        self._params = {
+            "exe": exe,
+            "mode": mode,
+            "monitors": monitors,
+            "monitor_index": monitor_index,
+            "dual_layout": dual_layout,
+            "dual_indices": dual_indices,
+            "hwnd": hwnd,
+            "region_rect": region_rect,
+            "fps": fps,
+            "output_format": fmt,
+            "draw_cursor": draw_cursor,
+        }
+
+        # Companion audio recording
+        self._audio_rec = None
+        self._audio_wav = ""
+        self._audio_finished_evt.set()
+        if include_mic or include_system:
+            src = "both" if (include_mic and include_system) else ("mic" if include_mic else "system")
+            audio_dest = os.path.join(self._workdir, "audio.wav")
+            rec = audio_recorder.AudioRecorder()
+            self._audio_finished_evt.clear()
+            rec.stopped.connect(self._on_audio_stopped, Qt.ConnectionType.DirectConnection)
+            rec.failed.connect(self._on_audio_failed, Qt.ConnectionType.DirectConnection)
+            if rec.start(
+                source=src,
+                mic_target=mic_target,
+                system_target=system_target,
+                output_format="wav",
+                output_dir=self._workdir,
+                target_path=audio_dest,
+            ):
+                self._audio_rec = rec
+                self._audio_wav = audio_dest
+            else:
+                self._audio_finished_evt.set()
+                _log.warning("screen recorder companion audio unavailable; continuing with video only")
+
+        if not self._launch_segment():
+            self._cleanup_workdir()
+            return False
+
+        self._segment_started = time.monotonic()
+        self._set_state("recording")
+        self.paused_changed.emit(False)
+        self._ticker.start()
+        return True
+
+    def _on_audio_stopped(self, path: str, _dur: float) -> None:
+        self._audio_wav = path
+        self._audio_finished_evt.set()
+
+    def _on_audio_failed(self, msg: str) -> None:
+        _log.warning("screen recorder audio failed: %s", msg)
+        self._audio_finished_evt.set()
+
+    def _launch_segment(self) -> bool:
+        p = self._params
+        fmt = p["output_format"]
+        seg_outputs = [
+            os.path.join(self._workdir, f"seg_{self._segment_idx:03d}_s{idx}.{fmt}")
+            for idx in range(len(self._segments_by_stream))
+        ]
+        # Prefer ddagrab for single screen if available, with automatic gdigrab fallback.
+        try_dda = (p["mode"] == "screen" and sys.platform == "win32")
+        cmds = build_ffmpeg_commands(
+            p["exe"],
+            p["mode"],
+            seg_outputs,
+            fps=p["fps"],
+            output_format=fmt,
+            draw_cursor=p["draw_cursor"],
+            monitors=p["monitors"],
+            monitor_index=p["monitor_index"],
+            dual_layout=p["dual_layout"],
+            dual_indices=p["dual_indices"],
+            hwnd=p["hwnd"],
+            region_rect=p["region_rect"],
+            use_ddagrab=try_dda,
+        )
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        procs: list[subprocess.Popen] = []
+        try:
+            for cmd in cmds:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    creationflags=creationflags,
+                )
+                procs.append(proc)
+            if try_dda and procs:
+                time.sleep(0.25)
+                if procs[0].poll() is not None and procs[0].returncode != 0:
+                    _log.info("ddagrab exited early; falling back to gdigrab")
+                    cmds = build_ffmpeg_commands(
+                        p["exe"], p["mode"], seg_outputs,
+                        fps=p["fps"], output_format=fmt, draw_cursor=p["draw_cursor"],
+                        monitors=p["monitors"], monitor_index=p["monitor_index"],
+                        dual_layout=p["dual_layout"], dual_indices=p["dual_indices"],
+                        hwnd=p["hwnd"], region_rect=p["region_rect"], use_ddagrab=False,
+                    )
+                    procs = [
+                        subprocess.Popen(
+                            cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE, creationflags=creationflags,
+                        )
+                        for cmd in cmds
+                    ]
+        except Exception as exc:
+            for proc in procs:
+                _stop_ffmpeg_process(proc, timeout=1.0)
+            if self._audio_rec is not None:
+                self._audio_rec.cancel()
+            self.failed.emit(t("Could not start screen recording: {error}", error=exc))
+            return False
+
+        self._procs = procs
+        for idx, out in enumerate(seg_outputs):
+            self._segments_by_stream[idx].append(out)
+        self._segment_idx += 1
+        return True
+
+    def pause(self) -> None:
+        if self._state != "recording":
+            return
+        self._elapsed_base += max(0.0, time.monotonic() - self._segment_started)
+        self._ticker.stop()
+        if self._audio_rec is not None:
+            self._audio_rec.pause()
+        procs, self._procs = self._procs, []
+        for proc in procs:
+            _stop_ffmpeg_process(proc)
+        self._set_state("paused")
+        self.paused_changed.emit(True)
+
+    def resume(self) -> None:
+        if self._state != "paused":
+            return
+        if not self._launch_segment():
+            return
+        if self._audio_rec is not None:
+            self._audio_rec.resume()
+        self._segment_started = time.monotonic()
+        self._set_state("recording")
+        self.paused_changed.emit(False)
+        self._ticker.start()
+
+    def toggle_pause(self) -> None:
+        if self._state == "paused":
+            self.resume()
+        elif self._state == "recording":
+            self.pause()
+
+    def cancel(self) -> None:
+        if self._state == "idle":
+            return
+        self._ticker.stop()
+        procs, self._procs = self._procs, []
+        for proc in procs:
+            _stop_ffmpeg_process(proc, timeout=2.0)
+        if self._audio_rec is not None:
+            self._audio_rec.cancel()
+            self._audio_rec = None
+        self._cleanup_workdir()
+        self._set_state("idle")
+
+    def _abort_on_error(self, message: str) -> None:
+        self.cancel()
+        self.failed.emit(message)
+
+    def stop(self) -> None:
+        if self._state not in ("recording", "paused"):
+            return
+        total_dur = self.elapsed_seconds()
+        self._ticker.stop()
+        self._set_state("saving")
+        procs, self._procs = self._procs, []
+        audio_rec, self._audio_rec = self._audio_rec, None
+        threading.Thread(
+            target=self._finalize_async,
+            args=(procs, audio_rec, total_dur),
+            daemon=True,
+            name="wordarc-vid-finalize",
+        ).start()
+
+    def _finalize_async(
+        self,
+        procs: list[subprocess.Popen],
+        audio_rec: audio_recorder.AudioRecorder | None,
+        duration: float,
+    ) -> None:
+        try:
+            for proc in procs:
+                _stop_ffmpeg_process(proc)
+            if audio_rec is not None:
+                audio_rec.stop(wait=True)
+                self._audio_finished_evt.wait(timeout=10.0)
+            audio_wav = self._audio_wav if (self._audio_wav and os.path.isfile(self._audio_wav)) else None
+            exe = self._params["exe"]
+            fmt = self._params["output_format"]
+            saved: list[str] = []
+            for idx, segs in enumerate(self._segments_by_stream):
+                dest = self._dest_paths[idx]
+                out = _finalize_stream(exe, segs, audio_wav, dest, fmt, self._workdir)
+                saved.append(out)
+            self._set_state("idle")
+            self.stopped.emit(saved, duration)
+        except Exception as exc:
+            _log.warning("screen recording finalize failed: %s", exc)
+            self._set_state("idle")
+            self.failed.emit(str(exc))
+        finally:
+            self._cleanup_workdir()
+
+    def _cleanup_workdir(self) -> None:
+        wd, self._workdir = self._workdir, ""
+        if wd:
+            shutil.rmtree(wd, ignore_errors=True)
+
+
+class ScreenRecordHud(QWidget):
+    """Floating screen-recording control pill excluded from OS screen capture."""
+
+    pause_requested = pyqtSignal()
+    stop_requested = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self._drag_offset: QPoint | None = None
+        self._paused = False
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._pill = QFrame(self)
+        self._pill.setObjectName("screenHudPill")
+        row = QHBoxLayout(self._pill)
+        row.setContentsMargins(12, 7, 10, 7)
+        row.setSpacing(8)
+
+        self._dot = QLabel("●")
+        self._mode_label = QLabel(t("Screen recording"))
+        self._timer_label = QLabel("00:00")
+        self._pause_btn = QPushButton(t("Pause"))
+        self._pause_btn.clicked.connect(self.pause_requested.emit)
+        self._stop_btn = QPushButton(t("Stop"))
+        self._stop_btn.clicked.connect(self.stop_requested.emit)
+
+        row.addWidget(self._dot)
+        row.addWidget(self._mode_label)
+        row.addWidget(self._timer_label)
+        row.addWidget(self._pause_btn)
+        row.addWidget(self._stop_btn)
+        layout.addWidget(self._pill)
+        self._apply_theme()
+
+    def _apply_theme(self) -> None:
+        pal = theme.palette()
+        self._pill.setStyleSheet(
+            f"QFrame#screenHudPill {{ background: {pal.surface}; border: 1px solid {pal.border}; border-radius: 16px; }}"
+            f"QLabel {{ color: {pal.text}; font-size: 12px; font-weight: 600; }}"
+            f"QPushButton {{ background: {pal.surface_alt}; color: {pal.text}; border: 1px solid {pal.border}; border-radius: 8px; padding: 3px 9px; font-size: 11px; }}"
+            f"QPushButton:hover {{ background: {pal.hover}; border-color: {pal.violet}; }}"
+        )
+        self._dot.setStyleSheet(f"color: {pal.warning if self._paused else pal.danger}; font-size: 13px;")
+
+    def _exclude_from_capture(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), _WDA_EXCLUDEFROMCAPTURE)
+        except Exception:
+            pass
+
+    def show_recording(self, mode_label: str = "") -> None:
+        self._apply_theme()
+        self._paused = False
+        self._mode_label.setText(mode_label or t("Screen recording"))
+        self._timer_label.setText("00:00")
+        self._pause_btn.setText(t("Pause"))
+        self.adjustSize()
+        from PyQt6.QtGui import QGuiApplication
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            self.move(geo.right() - self.width() - 24, geo.top() + 20)
+        self.show()
+        self._exclude_from_capture()
+
+    def set_seconds(self, seconds: float) -> None:
+        mins, secs = divmod(max(0, int(seconds)), 60)
+        hours, mins = divmod(mins, 60)
+        if hours:
+            self._timer_label.setText(f"{hours}:{mins:02d}:{secs:02d}")
+        else:
+            self._timer_label.setText(f"{mins:02d}:{secs:02d}")
+
+    def set_paused(self, paused: bool) -> None:
+        self._paused = bool(paused)
+        self._pause_btn.setText(t("Resume") if self._paused else t("Pause"))
+        self._apply_theme()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)

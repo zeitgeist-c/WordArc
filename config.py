@@ -1,5 +1,6 @@
 r"""Settings storage in %APPDATA%\WordArc\config.json"""
 
+import copy
 import hashlib
 import json
 import logging
@@ -31,6 +32,8 @@ HISTORY_FILE = DATA_DIR / "history.jsonl"
 RECORDINGS_DIR = DATA_DIR / "recordings"
 MEETINGS_DIR = DATA_DIR / "meetings"
 MEETINGS_FILE = DATA_DIR / "meetings.jsonl"
+AUDIO_RECORDINGS_DIR = DATA_DIR / "audio_recordings"
+SCREEN_RECORDINGS_DIR = DATA_DIR / "screen_recordings"
 LOG_DIR = DATA_DIR / "logs"
 CONFIG_SCHEMA = 5
 _history_lock = threading.RLock()
@@ -589,6 +592,24 @@ DEFAULTS = {
     "translate_enabled": False,    # True -> English translation instead of cleanup
     "translate_mode": "academic",      # academic | game
     "gemini_translate_model": "gemini-3.5-flash-lite",
+
+    # --- standalone audio recorder ----------------------------------------
+    "audio_record_source": "mic",      # mic | system | both
+    "audio_record_format": "wav",      # wav | mp3 | opus
+    "audio_record_directory": "",
+    "audio_record_shortcut": "",
+
+    # --- multi-mode screen recorder ---------------------------------------
+    "screen_record_mode": "screen",    # screen | dual_screen | window | tab | region
+    "screen_record_dual_layout": "side_by_side",  # side_by_side | separate | pip
+    "screen_record_fps": 30,
+    "screen_record_format": "mp4",     # mp4 | mkv | webm
+    "screen_record_include_mic": True,
+    "screen_record_include_system": True,
+    "screen_record_cursor": True,
+    "screen_record_crop_tab": True,
+    "screen_record_directory": "",
+    "screen_record_shortcut": "",
 }
 
 # Saving the settings window used to write the whole default prompt into the
@@ -638,7 +659,15 @@ def _fits(default, value):
     strip()/int() calls that read these values would take the app down before
     it opened a window.
     """
-    return default is None or isinstance(value, type(default))
+    if default is None:
+        return True
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, float):
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(default, int):
+        return isinstance(value, int) and not isinstance(value, bool)
+    return isinstance(value, type(default))
 
 
 def _read_settings(path):
@@ -699,7 +728,7 @@ class Config:
 
     def load(self):
         stored, origin = self._load_stored()
-        self.data = dict(DEFAULTS)
+        self.data = copy.deepcopy(DEFAULTS)
         # Keep keys from newer releases across downgrade and re-save.
         self._unknown = {}
         for key, value in stored.items():

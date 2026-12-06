@@ -65,7 +65,6 @@ DE1 = {
 "Select Vulkan engine": "Vulkan-Engine wählen",
 "Select a compatible whisper-cli.exe with Vulkan support.": "Wählen Sie eine kompatible whisper-cli.exe mit Vulkan-Unterstützung.",
 "Download engine": "Engine herunterladen",
-"Download engine": "Engine herunterladen",
 "Re-download": "Erneut herunterladen",
 "Download {name} again? The current model stays available until the replacement is verified.": "{name} erneut herunterladen? Das aktuelle Modell bleibt verfügbar, bis der Ersatz verifiziert ist.",
 "The Vulkan model {name} is not installed yet. Download it in Settings.": "Das Vulkan-Modell {name} ist noch nicht installiert. Laden Sie es in den Einstellungen herunter.",

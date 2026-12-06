@@ -330,5 +330,33 @@ class TestRmsSeries(unittest.TestCase):
         out = meeting.rms_series(self._wav([-32768] * meeting.LEVEL_FRAMES))
         self.assertEqual(out, [1.0])
 
+
+class TestLiveWavTimestampsAndEngineConf(unittest.TestCase):
+    def test_transcribe_live_wav_uses_sample_count_not_byte_count(self):
+        workdir = tempfile.mkdtemp(prefix="wordarc-test-live-")
+        self.addCleanup(shutil.rmtree, workdir, True)
+        path = os.path.join(workdir, "mono.wav")
+        with wave.open(path, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(array.array("h", [0] * 16000).tobytes())
+
+        session = mock.Mock()
+        session.finish.return_value = "hello world"
+        segs = meeting.transcribe_live_wav(
+            path, offset=5.0, keys=["k"], mode="smart",
+            session_factory=lambda _k, _m: session, chunk_seconds=10.0)
+        self.assertEqual(len(segs), 1)
+        start, stop, text = segs[0]
+        self.assertEqual(text, "hello world")
+        self.assertAlmostEqual(start, 5.0, places=3)
+        self.assertAlmostEqual(stop, 6.0, places=3)
+
+    def test_meeting_engine_conf_getitem_matches_override(self):
+        wrapped = meeting._MeetingEngineConf({"transcribe_engine": "cloud"}, "local")
+        self.assertEqual(wrapped.get("transcribe_engine"), "local")
+        self.assertEqual(wrapped["transcribe_engine"], "local")
+
 if __name__ == "__main__":
     unittest.main()

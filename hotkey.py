@@ -175,6 +175,7 @@ class WindowsHotkey(QObject):
             self.failed.emit(t("Could not parse the shortcut: {shortcut}", shortcut=sc))
         if not success:
             self._widget.close()
+            self._widget.deleteLater()
             self._widget = None
         return bool(success)
 
@@ -184,6 +185,7 @@ class WindowsHotkey(QObject):
         for id_ in list(self._ids):
             user32.UnregisterHotKey(self._widget.hwnd, id_)
         self._widget.close()
+        self._widget.deleteLater()
         self._widget = None
         self._ids.clear()
 

@@ -162,10 +162,13 @@ class Pipeline(QObject):
                     # copy must not be deleted — keep it where it is.
                     kept = wav_path
                 if kept:
-                    message = (f"{message}\n{t('Audio kept: {path}. '
-                                             'Reprocess it from {tab}.',
-                                             path=kept,
-                                             tab=t('Audio file'))}")
+                    message = (
+                        f"{message}\n"
+                        + t('Audio kept: {path}. '
+                            'Reprocess it from {tab}.',
+                            path=kept,
+                            tab=t('Audio file'))
+                    )
                     self.failed.emit(message, operation_id)
                     return kept
             self.failed.emit(message, operation_id)
@@ -175,10 +178,13 @@ class Pipeline(QObject):
         message = t("Unexpected error: {error}", error=exc)
         if wav_path and os.path.exists(wav_path):
             # An unexpected failure must not delete the only copy either.
-            message = (f"{message}\n{t('Audio kept: {path}. '
-                                     'Reprocess it from {tab}.',
-                                     path=wav_path,
-                                     tab=t('Audio file'))}")
+            message = (
+                f"{message}\n"
+                + t('Audio kept: {path}. '
+                    'Reprocess it from {tab}.',
+                    path=wav_path,
+                    tab=t('Audio file'))
+            )
             self.failed.emit(message, operation_id)
             return wav_path
         self.failed.emit(message, operation_id)
@@ -188,6 +194,17 @@ class Pipeline(QObject):
         client, keys, uses_cloud = None, [], False
         kept = None
         try:
+            if self.conf["skip_silent"]:
+                stats = vad.analyse(rms_values, CHUNK_SECONDS,
+                                    self.conf["speech_margin_db"])
+                if vad.is_silent(stats, self.conf["silence_db"],
+                                 self.conf["speech_margin_db"],
+                                 self.conf["min_voiced_seconds"]):
+                    self.failed.emit(
+                        t("No speech detected ({level} dB)",
+                          level=round(stats["speech_db"])),
+                        operation_id)
+                    return
             client, keys, uses_cloud, started = self._begin_job(
                 operation_id, t("Transcribing…"))
             transcribe_started = time.monotonic()
@@ -292,10 +309,13 @@ class Pipeline(QObject):
                     if rescued is None:
                         rescued = wav_path
                     if rescued:
-                        warning = (f"{warning}\n{t('Audio kept: {path}. '\
-                                                 'Reprocess it from {tab}.',\
-                                                 path=rescued,\
-                                                 tab=t('Audio file'))}")
+                        warning = (
+                            f"{warning}\n"
+                            + t('Audio kept: {path}. '
+                                'Reprocess it from {tab}.',
+                                path=rescued,
+                                tab=t('Audio file'))
+                        )
                         if rescued == wav_path:
                             kept_here = wav_path
             _log.info("cleanup took %.1fs for %d chars",
