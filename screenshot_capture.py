@@ -1000,10 +1000,17 @@ def save_image_to_file(image, conf, parent=None):
         if suffix_format != filter_format:
             target = target.with_suffix(
                 {"JPEG": ".jpg", "PNG": ".png", "JXL": ".jxl"}[filter_format])
+    write_image_file(image, target, selected_format)
+    return str(target.parent), selected_format, target.name
+
+
+def write_image_file(image, target, selected_format) -> None:
+    """Write ``image`` to ``target`` as PNG, JPEG or JXL; raises OSError."""
+    target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     if selected_format == "JXL":
         _write_jxl(image, target)
-        return str(target.parent), selected_format, target.name
+        return
     if selected_format == "JPEG" and image.hasAlphaChannel():
         opaque = QImage(image.size(), QImage.Format.Format_RGB32)
         opaque.fill(Qt.GlobalColor.white)
@@ -1014,7 +1021,57 @@ def save_image_to_file(image, conf, parent=None):
     if not image.save(str(target), selected_format,
                       95 if selected_format == "JPEG" else -1):
         raise OSError(t("Could not write the image file."))
-    return str(target.parent), selected_format, target.name
+
+
+def compose_screens(captures) -> QImage:
+    """Combine pairs of physical desktop origins and native pixel images."""
+    if not captures:
+        raise OSError(t("No screen is available for capture."))
+    union = QRect()
+    for origin, image in captures:
+        union = union.united(QRect(origin, image.size()))
+    canvas = QImage(union.size(), QImage.Format.Format_RGB32)
+    if canvas.isNull():
+        raise OSError(t("Windows could not capture the screen."))
+    canvas.fill(Qt.GlobalColor.black)
+    painter = QPainter(canvas)
+    for origin, image in captures:
+        target = QRect(origin - union.topLeft(), image.size())
+        painter.drawImage(target, image, image.rect())
+    painter.end()
+    return canvas
+
+
+def grab_all_screens() -> QImage:
+    """Every connected display, right now, as one image."""
+    captures = []
+    for screen in QGuiApplication.screens():
+        pixmap = screen.grabWindow(0)
+        if pixmap.isNull():
+            raise OSError(t("Windows could not capture the screen."))
+        # On Windows, Qt leaves screen origins in physical pixels but scales
+        # the geometry sizes. The capture supplies each screen's native size.
+        captures.append((screen.geometry().topLeft(), pixmap.toImage()))
+    return compose_screens(captures)
+
+
+def save_capture_silently(image, conf, now=None) -> Path:
+    """Write a capture into the screenshot folder without asking; the path."""
+    image_format = conf.get("screenshot_format", "PNG") or "PNG"
+    if image_format not in ("PNG", "JPEG", "JXL"):
+        image_format = "PNG"
+    suffix = {"PNG": "png", "JPEG": "jpg", "JXL": "jxl"}[image_format]
+    configured = conf.get("screenshot_directory", "")
+    folder = (Path(configured).expanduser() if configured else
+              default_save_folder())
+    stamp = (now or datetime.now()).strftime("%Y-%m-%d_%H-%M-%S")
+    target = folder / f"WordArc_{stamp}.{suffix}"
+    counter = 2
+    while target.exists():
+        target = folder / f"WordArc_{stamp}_{counter}.{suffix}"
+        counter += 1
+    write_image_file(image, target, image_format)
+    return target
 
 
 class TranslationResultDialog(QDialog):
@@ -1097,6 +1154,8 @@ class ScreenshotController(QWidget):
     speak_done = pyqtSignal(str)
     translate_done = pyqtSignal(str)
     record_region_requested = pyqtSignal(object)
+    # Path of an instant all-screens capture, written without a dialog.
+    all_screens_saved = pyqtSignal(str)
     # Fired on the GUI thread the moment a screenshot translation leaves for
     # the network, so the owner can say "waiting" (tray balloon). The overlay
     # is already gone by then, so nothing on screen says what is happening.
@@ -1160,6 +1219,27 @@ class ScreenshotController(QWidget):
         self._speak_next = speak
         self._begin_capture_delay(parent, delay_ms=160)
 
+    def capture_all_now(self):
+        """Save every display at once, Lightshot-style: no overlay, no dialog.
+
+        The image goes into the screenshot folder and onto the clipboard.
+        A press while the region editor is open is ignored, so the frozen
+        overlay is never what gets saved.
+        """
+        if (self._overlay is not None or self._overlays
+                or self._capture_timer.isActive()):
+            return
+        try:
+            image = grab_all_screens()
+            path = save_capture_silently(image, self.conf)
+            copy_image_to_clipboard(image)
+        except Exception as exc:
+            logging.getLogger("wordarc.screenshot").exception(
+                "all-screens capture failed")
+            self.failed.emit(str(exc) or t("Could not write the image file."))
+            return
+        self.all_screens_saved.emit(str(path))
+
     def start_for_target(self, target_kind: str, target_value: int, parent=None):
         """Capture a specific monitor index or open window handle."""
         self._capture_timer.stop()
@@ -1178,11 +1258,11 @@ class ScreenshotController(QWidget):
             delay_ms = 160
         elif target_kind == "window":
             hwnd = int(target_value)
-            window_targets.focus_window(hwnd)
-            rect = window_targets.get_window_rect(hwnd)
-            if rect is not None:
-                screen = QGuiApplication.screenAt(rect.center())
-            screen = screen or QGuiApplication.primaryScreen()
+            if not window_targets.focus_window(hwnd):
+                self.failed.emit(t("Selected window is no longer visible."))
+                return
+            # Resolve the current window bounds after focus and the delay.
+            screen = QGuiApplication.primaryScreen()
             self._mode = "target_window"
             self._target_hwnd = hwnd
             delay_ms = 260
@@ -1214,53 +1294,59 @@ class ScreenshotController(QWidget):
         self._capture_timer.setInterval(delay_ms)
         self._capture_timer.start()
 
-    def _window_rect_on_screen(self, hwnd: int):
-        """Convert a Win32 physical window rect to self._screen-local logical rect."""
-        phys = window_targets.get_window_rect(hwnd)
-        if phys is None:
-            return None
-        origin = self._screen.geometry().topLeft()
-        raw_dpr = self._screen.devicePixelRatio()
-        scale = float(raw_dpr) if isinstance(raw_dpr, (int, float)) and raw_dpr > 0 else 1.0
-        window = QRect(
-            round((phys.left() - origin.x()) / scale),
-            round((phys.top() - origin.y()) / scale),
-            max(0, round(phys.width() / scale)),
-            max(0, round(phys.height() / scale)),
-        )
-        window = window.intersected(
-            QRect(QPoint(0, 0), self._screen.geometry().size()))
-        if window.width() < 2 or window.height() < 2:
-            return None
-        return window
-
-    def _active_window_rect(self):
-        """The foreground window's geometry, in screen-local coordinates."""
+    @staticmethod
+    def _active_window_physical_rect():
         import ctypes
         from ctypes import wintypes
-        hwnd = ctypes.windll.user32.GetForegroundWindow()
-        if not hwnd:
-            return None
-        rect = wintypes.RECT()
-        if not ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-            return None
-        origin = self._screen.geometry().topLeft()
-        raw_dpr = self._screen.devicePixelRatio()
-        scale = float(raw_dpr) if isinstance(raw_dpr, (int, float)) and raw_dpr > 0 else 1.0
-        window = QRect(
-            round((rect.left - origin.x()) / scale),
-            round((rect.top - origin.y()) / scale),
-            max(0, round((rect.right - rect.left) / scale)),
-            max(0, round((rect.bottom - rect.top) / scale)),
-        )
-        window = window.intersected(
-            QRect(QPoint(0, 0), self._screen.geometry().size()))
-        if window.width() < 2 or window.height() < 2:
-            return None
-        return window
+
+        get_window = ctypes.windll.user32.GetForegroundWindow
+        get_window.restype = wintypes.HWND
+        hwnd = get_window()
+        return window_targets.get_window_rect(hwnd) if hwnd else None
+
+    @staticmethod
+    def _window_capture_region(physical_window):
+        """Choose the monitor containing most of the window and its local crop."""
+        best_screen, best_crop, best_area = None, None, 0
+        if physical_window is None:
+            return best_screen, best_crop
+        for screen in QGuiApplication.screens():
+            geometry = screen.geometry()
+            scale = screen.devicePixelRatio() or 1.0
+            # Windows leaves QScreen origins in physical pixels and scales
+            # the dimensions. Compare rectangles in physical pixels first.
+            bounds = QRect(geometry.topLeft(), QSize(round(geometry.width() * scale),
+                                                     round(geometry.height() * scale)))
+            visible = physical_window.intersected(bounds)
+            area = visible.width() * visible.height()
+            if area <= best_area:
+                continue
+            left = round((visible.left() - bounds.left()) / scale)
+            top = round((visible.top() - bounds.top()) / scale)
+            right = round((visible.right() + 1 - bounds.left()) / scale)
+            bottom = round((visible.bottom() + 1 - bounds.top()) / scale)
+            crop = QRect(left, top, right - left, bottom - top).intersected(
+                QRect(QPoint(), geometry.size()))
+            if crop.width() >= 2 and crop.height() >= 2:
+                best_screen, best_crop, best_area = screen, crop, area
+        return best_screen, best_crop
 
     def _capture_screen(self):
         try:
+            selection = None
+            if self._mode in ("window", "target_window"):
+                if self._mode == "window":
+                    physical_window = self._active_window_physical_rect()
+                    error = t("No active window is available for capture.")
+                else:
+                    physical_window = window_targets.get_window_rect(self._target_hwnd)
+                    error = t("Selected window is no longer visible.")
+                screen, selection = self._window_capture_region(physical_window)
+                if screen is None:
+                    raise OSError(error)
+                self._screen = screen
+            elif self._mode == "screen":
+                selection = QRect(QPoint(0, 0), self._screen.geometry().size())
             screens = (QGuiApplication.screens() if self._mode == "region"
                        else [self._screen])
             if not screens:
@@ -1273,19 +1359,6 @@ class ScreenshotController(QWidget):
                 if pixmap.isNull():
                     raise OSError(t("Windows could not capture the screen."))
                 captures.append((screen, pixmap))
-            selection = None
-            if self._mode == "screen":
-                selection = QRect(QPoint(0, 0), self._screen.geometry().size())
-            elif self._mode == "window":
-                selection = self._active_window_rect()
-                if selection is None:
-                    raise OSError(
-                        t("No active window is available for capture."))
-            elif self._mode == "target_window" and self._target_hwnd:
-                selection = self._window_rect_on_screen(self._target_hwnd)
-                if selection is None:
-                    raise OSError(
-                        t("Selected window is no longer visible."))
             for screen, pixmap in captures:
                 overlay = RegionOverlay(screen, pixmap, selection)
                 self._overlays.append(overlay)

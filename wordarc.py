@@ -400,6 +400,8 @@ class WordArc:
         self.screenshot_controller = screenshot_capture.ScreenshotController(
             self.conf, self.settings_window)
         self.screenshot_controller.failed.connect(self._on_screenshot_failed)
+        self.screenshot_controller.all_screens_saved.connect(
+            self._on_all_screens_saved)
         self.screenshot_controller.preferences_saved.connect(
             self._on_screenshot_preferences_saved)
         self.screenshot_controller.ocr_done.connect(self._on_screenshot_ocr)
@@ -456,6 +458,12 @@ class WordArc:
         self.screenshot_action = QAction(t("Capture screenshot"), self.menu)
         self.screenshot_action.triggered.connect(self._take_screenshot)
         self.menu.addAction(self.screenshot_action)
+        self.all_screens_action = QAction(t("Save all screens instantly"),
+                                          self.menu)
+        # Let the tray menu fade out first, or it lands in the capture.
+        self.all_screens_action.triggered.connect(
+            lambda: QTimer.singleShot(300, self._capture_all_screens))
+        self.menu.addAction(self.all_screens_action)
 
         self.audio_rec_menu = self.menu.addMenu(t("Audio recording"))
         self.audio_rec_toggle_action = QAction(t("Start recording"), self.audio_rec_menu)
@@ -678,6 +686,7 @@ class WordArc:
         handlers = {
             "meeting": self._toggle_meeting,
             "screenshot": self._take_screenshot,
+            "all_screens": self._capture_all_screens,
             "audio_record": self._toggle_audio_record,
             "screen_record": self._toggle_screen_record,
             "speak": self._speak_selection,
@@ -690,6 +699,7 @@ class WordArc:
         # it only names the action so the toast points at the right box.
         labels = {"toggle": t("Dictation"), "meeting": t("Meeting"),
                   "screenshot": t("Screenshot"),
+                  "all_screens": t("Save all screens instantly"),
                   "audio_record": t("Audio recording"),
                   "screen_record": t("Screen recording"),
                   "speak": t("Read aloud"), "speak_stop": t("Stop")}
@@ -697,6 +707,7 @@ class WordArc:
                 ("toggle", self.conf.get("shortcut", "")),
                 ("meeting", self.conf.get("meeting_shortcut", "")),
                 ("screenshot", self.conf.get("screenshot_shortcut", "")),
+                ("all_screens", self.conf.get("all_screens_shortcut", "")),
                 ("audio_record", self.conf.get("audio_record_shortcut", "")),
                 ("screen_record", self.conf.get("screen_record_shortcut", "")),
                 ("speak", self.conf.get("tts_shortcut", "")),
@@ -713,6 +724,19 @@ class WordArc:
 
     def _take_screenshot(self, *_):
         self.screenshot_controller.start("region", self.settings_window)
+
+    def _capture_all_screens(self, *_):
+        self.screenshot_controller.capture_all_now()
+
+    def _on_all_screens_saved(self, path):
+        logging.getLogger("wordarc.screenshot").info(
+            "all screens saved: %s", path)
+        if self.tray.isVisible():
+            self.tray.showMessage(
+                BRAND.name,
+                t("All screens saved and copied: {name}",
+                  name=os.path.basename(path)),
+                QSystemTrayIcon.MessageIcon.Information, 3000)
 
     def _stop_speaking(self, *_):
         self.tts.stop()
@@ -1642,6 +1666,9 @@ class WordArc:
             self.settings_window.set_audio_recording_state("idle", message, paused=False)
         if self.tray.isVisible():
             self.tray.showMessage(BRAND.name, message, QSystemTrayIcon.MessageIcon.Warning, 5000)
+        recorder = getattr(self, "audio_recorder", None)
+        if recorder is not None and recorder.active:
+            recorder.stop()
         self._refresh_tray()
 
     def _toggle_screen_record(self, *_):
@@ -1656,6 +1683,10 @@ class WordArc:
     def _tray_start_screen_mode(self, mode):
         if mode == "region":
             self._pick_screen_record_region()
+            return
+        if mode in ("window", "tab"):
+            self.open_settings()
+            self.settings_window.show_screen_record_target_picker(mode)
             return
         self._start_screen_record({
             "mode": mode,
@@ -2153,6 +2184,8 @@ class WordArc:
             bindings["audio_record"] = self.conf["audio_record_shortcut"]
         if self.conf.get("screen_record_shortcut"):
             bindings["screen_record"] = self.conf["screen_record_shortcut"]
+        if self.conf.get("all_screens_shortcut"):
+            bindings["all_screens"] = self.conf["all_screens_shortcut"]
         evdev.start(bindings)
 
     def _apply_settings(self):
@@ -2214,11 +2247,11 @@ class WordArc:
         if tts is not None:
             tts.stop()
         ar = getattr(self, "audio_recorder", None)
-        if ar is not None and ar.active:
-            ar.cancel()
+        if ar is not None:
+            ar.stop(wait=True)
         sr = getattr(self, "screen_recorder", None)
-        if sr is not None and sr.active:
-            sr.cancel()
+        if sr is not None:
+            sr.stop(wait=True)
         hud = getattr(self, "screen_hud", None)
         if hud is not None:
             hud.hide()

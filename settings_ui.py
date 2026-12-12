@@ -7,7 +7,7 @@ import logging
 import sys
 import threading
 
-from PyQt6.QtCore import (QEasingCurve, QLibraryInfo, QPoint, QPropertyAnimation, QSignalBlocker,
+from PyQt6.QtCore import (QCoreApplication, QEasingCurve, QLibraryInfo, QPoint, QPropertyAnimation, QSignalBlocker,
                           QRect, QSize, Qt, QTimer, QEvent, QTranslator, QUrl, pyqtSignal)
 from PyQt6.QtGui import (QColor, QDesktopServices, QFont, QFontMetrics,
                          QGuiApplication, QIcon, QKeySequence, QPixmap,
@@ -367,6 +367,137 @@ class PanelTabs(QTabWidget):
         widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         scroll.setWidget(widget)
         return self.addTab(scroll, t(title))
+
+
+class _CurrentPageStack(QWidget):
+    """A page stack as tall as the page it shows, not as its tallest page.
+
+    QStackedWidget sizes itself (and its height-for-width) for every page at
+    once, so a short section inherited the height of the longest one and the
+    scroller ran on past its last card into empty space. Here only the
+    visible page is in the layout: hidden widgets take no room.
+    """
+
+    currentChanged = pyqtSignal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(0)
+        self._pages = []
+        self._current = -1
+
+    def addWidget(self, widget):
+        self._pages.append(widget)
+        self._layout.addWidget(widget)
+        if self._current < 0:
+            self._current = 0
+        else:
+            widget.hide()
+        return len(self._pages) - 1
+
+    def count(self):
+        return len(self._pages)
+
+    def widget(self, index):
+        return self._pages[index] if 0 <= index < len(self._pages) else None
+
+    def indexOf(self, widget):
+        return self._pages.index(widget) if widget in self._pages else -1
+
+    def currentIndex(self):
+        return self._current
+
+    def currentWidget(self):
+        return self.widget(self._current)
+
+    def setCurrentIndex(self, index):
+        if not 0 <= index < len(self._pages) or index == self._current:
+            return
+        previous = self.currentWidget()
+        self._current = index
+        self._pages[index].show()
+        if previous is not None:
+            previous.hide()
+        self.currentChanged.emit(index)
+
+
+class _FitHeightList(QListWidget):
+    """A rail that ends right below its last row.
+
+    A plain list fills the whole column, so a five-row menu drew a framed
+    panel down to the bottom of the window and grew with every resize. This
+    one asks for its rows' height; a window shorter than that still gets a
+    scrolling rail, because the minimum stays small.
+    """
+
+    def content_height(self):
+        rows = sum(self.sizeHintForRow(row) for row in range(self.count())
+                   if not self.isRowHidden(row))
+        chrome = self.height() - self.viewport().height()
+        if not self.isVisible() or chrome <= 0:
+            margins = self.contentsMargins()
+            chrome = margins.top() + margins.bottom()
+            viewport = self.viewportMargins()
+            chrome += viewport.top() + viewport.bottom()
+        return rows + max(0, chrome) + 2
+
+    def sizeHint(self):
+        return QSize(super().sizeHint().width(), self.content_height())
+
+    def minimumSizeHint(self):
+        return QSize(super().minimumSizeHint().width(),
+                     min(self.content_height(), 120))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # The frame chrome is only known once the style has laid it out.
+        self.updateGeometry()
+
+
+class _ShortcutRow(QFrame):
+    def __init__(self, label, field, clear, link):
+        super().__init__()
+        self.setObjectName("shortcutRow")
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        horizontal = QBoxLayout.Direction.LeftToRight
+        self._layout = QBoxLayout(horizontal, self)
+        self._layout.setContentsMargins(4, 8, 4, 8)
+        self._layout.setSpacing(8)
+        self._controls = QBoxLayout(horizontal)
+        self._controls.setSpacing(8)
+        self._keys = QHBoxLayout()
+        self._keys.setSpacing(8)
+        field.setMaximumWidth(200)
+        self._keys.addWidget(field, 1, Qt.AlignmentFlag.AlignTop)
+        self._keys.addWidget(clear, 0, Qt.AlignmentFlag.AlignTop)
+        self._controls.addLayout(self._keys)
+        self._controls.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._layout.addWidget(label, 1)
+        self._layout.addLayout(self._controls)
+        self._link = link
+
+    def resizeEvent(self, event):
+        horizontal = QBoxLayout.Direction.LeftToRight
+        vertical = QBoxLayout.Direction.TopToBottom
+        width = self.contentsRect().width() - 8
+        link_width = self._link.sizeHint().width()
+        self._layout.setDirection(horizontal if width >= 420 + link_width else vertical)
+        self._controls.setDirection(horizontal if width >= 156 + link_width else vertical)
+        self._fit_height()
+        super().resizeEvent(event)
+
+    def event(self, event):
+        if event.type() == QEvent.Type.LayoutRequest:
+            self._fit_height()
+        return super().event(event)
+
+    def _fit_height(self):
+        # The enclosing scroller can otherwise allocate only the unwrapped
+        # height after the controls move below the description.
+        height = self._layout.totalHeightForWidth(self.width())
+        self.setMinimumHeight(height if height >= 0 else self._layout.minimumSize().height())
 
 
 class _NavGroupDelegate(QStyledItemDelegate):
@@ -1077,6 +1208,9 @@ class HotkeyEdit(QWidget):
 
     capture_started = pyqtSignal()
     capture_finished = pyqtSignal()
+    # The user assigned (or cleared) a combination; carries the new text.
+    # setCurrentText() never fires it, so mirrored fields cannot ping-pong.
+    edited = pyqtSignal(str)
 
     # Windows owns these; RegisterHotKey can never take them.
     RESERVED = ("ctrl+alt+del", "ctrl+alt+delete")
@@ -1184,6 +1318,11 @@ class HotkeyEdit(QWidget):
         self._clear_hint()
         self._note(t("Press Save to apply."))
         self._stop_listen()
+        self.edited.emit(text)
+
+    def assign(self, text):
+        """Set a value as if the user had pressed it (mirrors follow)."""
+        self._assign(text or "")
 
     def _capture(self, event):
         if event.isAutoRepeat():
@@ -1539,7 +1678,7 @@ class SettingsWindow(QDialog):
             "screen_record": self._screen_record_settings_cards,
             "screenshot": self._screenshot_section_cards,
         }
-        self.nav = QListWidget()
+        self.nav = _FitHeightList()
         self.nav.setObjectName("navRail")
         self.nav.setItemDelegate(_NavGroupDelegate(self.nav))
         self.pages = QStackedWidget()
@@ -1556,6 +1695,7 @@ class SettingsWindow(QDialog):
             if page_id == "settings":
                 body = self._settings_page()
                 wrapped, _scroller = self._wrap_page(body, description, True, None)
+                self._settings_scroller = _scroller
             else:
                 build, scroll = builders[page_id]
                 body = build()
@@ -1578,7 +1718,7 @@ class SettingsWindow(QDialog):
         self._nav_layout = QHBoxLayout(content)
         self._nav_layout.setContentsMargins(0, 0, 0, 0)
         self._nav_layout.setSpacing(12)
-        self._nav_layout.addWidget(self.nav)
+        self._nav_layout.addWidget(self.nav, 0, Qt.AlignmentFlag.AlignTop)
         self._nav_layout.addWidget(self.pages, 1)
         return content
 
@@ -3184,31 +3324,121 @@ class SettingsWindow(QDialog):
         if hasattr(self, 'local_stt_device'):
             self.local_stt_device.setCurrentIndex(self.local_stt_device.findData('cpu'))
 
+    # Global shortcuts page rows: (group, field attribute, icon page, title,
+    # description, tool page that owns the field, empty-box placeholder).
+    SHORTCUT_ROWS = (
+        ("Writing & Voice", "shortcut", "dictation", "Dictation",
+         "Turns speech into text and pastes it at the cursor.",
+         "dictation", "Ctrl+Space"),
+        ("Writing & Voice", "meeting_shortcut", "meeting", "Meeting",
+         "Starts or stops a meeting recording.", "meeting", ""),
+        ("Writing & Voice", "tts_shortcut", "speak", "Read selected text",
+         "Reads the selected text aloud.", "speak", ""),
+        ("Writing & Voice", "tts_stop_shortcut", "speak", "Stop reading",
+         "Stops reading aloud.", "speak", ""),
+        ("Record & Screen", "screenshot_shortcut", "screenshot",
+         "Select and capture an area",
+         "Freezes the screen so you can select and annotate an area.",
+         "screenshot", ""),
+        ("Record & Screen", "all_screens_shortcut", "screenshot",
+         "Save all screens instantly",
+         "Saves every monitor at once into the screenshot folder and "
+         "copies it to the clipboard.", "screenshot", ""),
+        ("Record & Screen", "audio_record_shortcut", "audio_record",
+         "Audio recording", "Starts or stops an audio recording.",
+         "audio_record", ""),
+        ("Record & Screen", "screen_record_shortcut", "screen_record",
+         "Screen recording", "Starts or stops a screen recording.",
+         "screen_record", ""),
+    )
+
     def _shortcuts_overview_card(self):
-        """Unified shortcut summary with one-click jump to each tool's drawer."""
+        """Every global shortcut, editable in place.
+
+        Each box here mirrors the box on the tool's own page or drawer: a
+        key pressed in either one shows up in the other at once, and Save
+        writes the one shared value. The link only opens the tool for its
+        other options.
+        """
         card, body = self._section_card(
             "Global shortcuts",
             "All active keyboard shortcuts across WordArc tools.",
         )
-        self._shortcut_summary_labels = {}
-        rows = (
-            ("dictation", "Dictation"),
-            ("meeting", "Meeting"),
-            ("screenshot", "Screenshot"),
-            ("audio_record", "Audio recording"),
-            ("screen_record", "Screen recording"),
-            ("speak_read", "Reading aloud"),
-            ("speak_stop", "Stop reading"),
-        )
-        for key, label in rows:
-            val = QLabel("")
-            val.setObjectName("muted")
-            btn = QPushButton(t("Edit"))
-            page_target = "speak" if key.startswith("speak_") else key
-            btn.clicked.connect(
-                lambda _=False, p=page_target: self.open_tool_drawer(p, True))
-            self._shortcut_summary_labels[key] = val
-            body.addWidget(self._label_row(label, self._row(val, btn)))
+        intro = QLabel(t(
+            "A shortcut changed here is the same one as in the tool's own "
+            "settings; both update together."))
+        intro.setObjectName("muted")
+        intro.setWordWrap(True)
+        body.addWidget(intro)
+        self._shortcut_mirrors = []
+        icon_color = theme.palette().violet
+        group = None
+        rows = self.SHORTCUT_ROWS
+        for index, (group_key, attr, icon_page, title, description,
+                    tool_page, placeholder) in enumerate(rows):
+            partner = getattr(self, attr, None)
+            if partner is None:
+                continue
+            if group_key != group:
+                group = group_key
+                heading = QLabel(t(group_key).upper())
+                heading.setObjectName("shortcutGroup")
+                body.addWidget(heading)
+            last = index + 1 == len(rows) or rows[index + 1][0] != group_key
+            label = QWidget()
+            line = QHBoxLayout(label)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(12)
+            icon = QLabel()
+            icon.setObjectName("shortcutIcon")
+            icon.setFixedSize(32, 32)
+            icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            icon.setPixmap(_nav_icon(icon_page, icon_color).pixmap(18, 18))
+            line.addWidget(icon, 0, Qt.AlignmentFlag.AlignTop)
+            text = QVBoxLayout()
+            text.setContentsMargins(0, 0, 0, 0)
+            text.setSpacing(1)
+            name = QLabel(t(title))
+            name.setObjectName("shortcutName")
+            name.setWordWrap(True)
+            detail = QLabel(t(description))
+            detail.setObjectName("muted")
+            detail.setWordWrap(True)
+            text.addWidget(name)
+            text.addWidget(detail)
+            line.addLayout(text, 1)
+            mirror = self._shortcut_box(placeholder or t("Not set"))
+            mirror.setToolTip(t(
+                "Click and press the keys. Esc cancels, Delete clears."))
+            mirror.setAccessibleName(t(title))
+            mirror.setCurrentText(partner.currentText())
+            mirror.edited.connect(
+                lambda text_, other=partner: other.setCurrentText(text_))
+            partner.edited.connect(
+                lambda text_, other=mirror: other.setCurrentText(text_))
+            clear = QPushButton("×")
+            clear.setObjectName("shortcutClear")
+            clear.setFixedSize(32, 32)
+            clear.setToolTip(t("Clear shortcut"))
+            clear.setAccessibleName(t("Clear shortcut"))
+            clear.clicked.connect(
+                lambda _=False, box=mirror: box.assign(""))
+            link = QPushButton(t("Tool settings") + "  ›")
+            link.setObjectName("linkButton")
+            link.setCursor(Qt.CursorShape.PointingHandCursor)
+            link.setFixedHeight(32)
+            link.clicked.connect(
+                lambda _=False, p=tool_page: self.open_tool_drawer(p, True))
+            row = _ShortcutRow(label, mirror, clear, link)
+            row.setProperty("last", last)
+            body.addWidget(row)
+            self._shortcut_mirrors.append((mirror, partner))
+        foot = QLabel(t(
+            "Click a box and press the keys. Esc cancels, Delete clears. "
+            "Save applies the change."))
+        foot.setObjectName("muted")
+        foot.setWordWrap(True)
+        body.addWidget(foot)
         return card
 
     def _settings_page(self):
@@ -3227,7 +3457,6 @@ class SettingsWindow(QDialog):
         self.model_setup.tabBar().setAutoHide(True)
         self.model_setup.setTabVisible(1, False)
 
-        tall = ("application", "shortcuts")
         bodies = {
             "audio_models": [Workspace(self.model_setup,
                                        self._column([orr]))],
@@ -3237,9 +3466,9 @@ class SettingsWindow(QDialog):
             "shortcuts": [shortcuts_card],
             "application": general,
         }
-        self.settings_section_list = QListWidget()
+        self.settings_section_list = _FitHeightList()
         self.settings_section_list.setObjectName("settingsSectionList")
-        self.settings_sections = QStackedWidget()
+        self.settings_sections = _CurrentPageStack()
         self._section_index = {}
         for section_id, title in self.SETTINGS_SECTIONS:
             entry = QListWidgetItem(t(title))
@@ -3247,12 +3476,8 @@ class SettingsWindow(QDialog):
             entry.setToolTip(t(title))
             self.settings_section_list.addItem(entry)
             column = self._column(bodies[section_id])
-            if section_id in tall:
-                # Tall enough that its minimum would force the outer scroller
-                # on every other section too. The section scrolls in the page
-                # scroller instead.
-                column.setSizePolicy(QSizePolicy.Policy.Preferred,
-                                     QSizePolicy.Policy.Ignored)
+            # The stack follows the visible section's own height, so a
+            # tall section scrolls without stretching the short ones.
             self._section_index[section_id] = self.settings_sections.addWidget(column)
         self.settings_section_list.setCurrentRow(0)
         self.settings_section_list.currentItemChanged.connect(
@@ -3280,7 +3505,8 @@ class SettingsWindow(QDialog):
         self._settings_body = QHBoxLayout()
         self._settings_body.setContentsMargins(0, 0, 0, 0)
         self._settings_body.setSpacing(12)
-        self._settings_body.addWidget(self.settings_section_list)
+        self._settings_body.addWidget(self.settings_section_list, 0,
+                                      Qt.AlignmentFlag.AlignTop)
         self._settings_body.addWidget(self.settings_sections, 1)
         self._settings_layout.addLayout(self._settings_body, 1)
         return page
@@ -3298,6 +3524,11 @@ class SettingsWindow(QDialog):
         if index is None:
             return
         self.settings_sections.setCurrentIndex(index)
+        # A shorter section must also shrink the scroller's page: the layout
+        # only ever grows it on its own, which left empty space to scroll.
+        scroller = getattr(self, "_settings_scroller", None)
+        if scroller is not None:
+            QCoreApplication.postEvent(scroller, QEvent(QEvent.Type.LayoutRequest))
         self._fit_on_screen()
 
     def _minutes_box(self):
@@ -4032,6 +4263,11 @@ class SettingsWindow(QDialog):
         if folder:
             self.screen_rec_dir.setText(folder)
 
+    def show_screen_record_target_picker(self, mode):
+        """Open the screen-recording controls for choosing a live target."""
+        self.navigate_to("screen_record")
+        self._select_screen_mode(mode)
+
     def _select_screen_mode(self, mode_id, refresh=True):
         if mode_id not in self._screen_rec_mode_index:
             mode_id = "screen"
@@ -4205,6 +4441,10 @@ class SettingsWindow(QDialog):
         actions = self._button_grid(region, record_area, speak_capture, full, window)
 
         self.screenshot_shortcut = self._shortcut_box()
+        self.all_screens_shortcut = self._shortcut_box()
+        self.all_screens_shortcut.setToolTip(t(
+            "Saves every monitor at once into the screenshot folder and "
+            "copies it to the clipboard."))
         self.screenshot_status = QLabel("")
         self.screenshot_status.setObjectName("muted")
         self.screenshot_status.setWordWrap(True)
@@ -4214,6 +4454,7 @@ class SettingsWindow(QDialog):
         capture = self._card("Capture", [
             actions,
             ("Capture shortcut", self.screenshot_shortcut),
+            ("Save all screens shortcut", self.all_screens_shortcut),
             self.screenshot_status,
         ])
 
@@ -4443,6 +4684,7 @@ class SettingsWindow(QDialog):
             starts_with_windows = startup.is_enabled()
         except startup.StartupError:
             starts_with_windows = bool(conf["start_with_windows"])
+        self._loaded_startup = starts_with_windows
         self.start_with_windows.setChecked(starts_with_windows)
         self.close_to_tray.setChecked(bool(conf["close_to_tray"]))
         self._select_data(self.ui_language, conf["ui_language"])
@@ -4463,6 +4705,8 @@ class SettingsWindow(QDialog):
         self._select_data(self.corner, conf["overlay_corner"])
         self.screenshot_shortcut.setCurrentText(
             conf.get("screenshot_shortcut", "Ctrl+Alt+S") or "")
+        self.all_screens_shortcut.setCurrentText(
+            conf.get("all_screens_shortcut", "Alt+Pause") or "")
         self.screenshot_directory.setText(
             conf.get("screenshot_directory", "") or "")
         self._select_data(self.screenshot_format,
@@ -4610,6 +4854,7 @@ class SettingsWindow(QDialog):
                 ("Dictation", self.shortcut, "Ctrl+Space"),
                 ("Meeting", self.meeting_shortcut, ""),
                 ("Screenshot", self.screenshot_shortcut, ""),
+                ("Save all screens instantly", self.all_screens_shortcut, ""),
                 ("Audio recording", self.audio_record_shortcut, ""),
                 ("Screen recording", self.screen_record_shortcut, ""),
                 ("Reading aloud", self.tts_shortcut, ""),
@@ -4629,6 +4874,15 @@ class SettingsWindow(QDialog):
                 return False
             seen[binding] = label
         conf = self.conf
+        previous_keys, save_keys_trusted = conf.stored_gemini_keys_verified()
+        if not (self._gemini_keys_trusted and save_keys_trusted):
+            # Both the editable list and the rollback snapshot must come
+            # from complete vault reads. The legacy first slot alone can
+            # look valid even while the remaining slots are unreadable.
+            warn_box(self, t("Error"), t(
+                "Could not read the saved API keys, so nothing was saved. "
+                "Reopen Settings and try again."))
+            return False
         if hasattr(conf, "data") and isinstance(conf.data, dict):
             conf_snapshot = copy.deepcopy(conf.data)
             def _restore_conf():
@@ -4658,6 +4912,7 @@ class SettingsWindow(QDialog):
         conf["restore_clipboard"] = self.restore_clipboard.isChecked()
         conf["overlay_corner"] = self.corner.currentData() or "bottom-left"
         conf["screenshot_shortcut"] = self.screenshot_shortcut.currentText().strip()
+        conf["all_screens_shortcut"] = self.all_screens_shortcut.currentText().strip()
         conf["tts_format"] = self.tts_format.currentData() or "opus"
         try:
             conf["tts_speed"] = float(self.tts_speed.currentData() or 0.9)
@@ -4753,27 +5008,27 @@ class SettingsWindow(QDialog):
         conf["screen_record_crop_tab"] = self.screen_record_crop_tab.isChecked()
         conf["screen_record_directory"] = self.screen_rec_dir.text().strip()
         conf["screen_record_shortcut"] = self.screen_record_shortcut.currentText().strip()
-        try:
-            startup.set_enabled(conf["start_with_windows"])
-        except startup.StartupError as exc:
-            _restore_conf()
-            warn_box(self, t("Error"), str(exc))
-            return
-        previous_keys = conf.stored_gemini_keys()
-        if (not getattr(self, "_gemini_keys_trusted", True)
-                and previous_keys and not self._gemini_keys):
-            # The vault was unreadable when this window opened, so the
-            # empty list above may hide existing keys. Writing it back
-            # would erase them; block the save instead of guessing.
-            _restore_conf()
-            warn_box(self, t("Error"), t(
-                "Could not read the saved API keys, so nothing was saved. "
-                "Reopen Settings and try again."))
-            return
+        startup_changed = conf["start_with_windows"] != self._loaded_startup
+        if startup_changed:
+            try:
+                startup.set_enabled(conf["start_with_windows"])
+            except startup.StartupError as exc:
+                _restore_conf()
+                warn_box(self, t("Error"), str(exc))
+                return False
+
+        def _restore_startup():
+            if startup_changed:
+                try:
+                    startup.set_enabled(self._loaded_startup)
+                except startup.StartupError as exc:
+                    logging.getLogger(__name__).warning("Could not restore startup: %s", exc)
+
         try:
             cfg.credential_store.write_all(self._gemini_keys)
         except cfg.credential_store.CredentialError as exc:
             _restore_conf()
+            _restore_startup()
             warn_box(self, t("Error"), str(exc))
             return
         # If the key ring changed the stamps are trimmed/extended per slot.
@@ -4783,12 +5038,14 @@ class SettingsWindow(QDialog):
             conf.save()
         except OSError as exc:
             _restore_conf()
+            _restore_startup()
             try:
                 cfg.credential_store.write_all(previous_keys)
             except cfg.credential_store.CredentialError:
                 pass
             warn_box(self, t("Error"), str(exc))
             return
+        self._loaded_startup = conf["start_with_windows"]
         # A lowered limit should bite now, not on the next dictation.
         # The trim and the repaint run only when rows were actually
         # dropped, so an unchanged save touches neither disk nor list.
@@ -4801,6 +5058,7 @@ class SettingsWindow(QDialog):
             else:
                 if dropped:
                     self._load_history()
+        self.shortcut.setCurrentText(conf["shortcut"])
         self.applied.emit()
         self._refresh_shortcut_status()
         self._refresh_meeting_shortcut_status()
@@ -4887,29 +5145,16 @@ class SettingsWindow(QDialog):
             if narrow:
                 rail.setSizeAdjustPolicy(
                     QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
-                # Every tool one tap away, never scrolled: widths and
-                # heights are measured from the laid-out rows (polished
-                # first, so fonts and stylesheets are settled), plus the
-                # live frame/viewport chrome. Font-arithmetic guesses
-                # miss by pixels on every other style; this converges
-                # instead, with the estimate as the floor for stale
-                # first passes.
                 rail.setIconSize(QSize(16, 16))
-                rail.ensurePolished()
-                metrics = rail.fontMetrics()
-                estimate = (max((metrics.horizontalAdvance(
-                    rail.item(row).text())
-                    for row in range(rail.count())), default=0)
-                    + 16 + 34)
-                widths = [rail.visualItemRect(rail.item(row)).width()
-                          for row in range(rail.count())]
-                measured = max(widths) if widths and min(widths) > 0 else 0
-                chrome_w = rail.width() - rail.viewport().width()
-                chrome_h = rail.height() - rail.viewport().height()
-                content_w = max(measured, estimate) + max(0, chrome_w) + 2
-                content_h = (sum(rail.sizeHintForRow(index)
-                                for index in range(rail.count()))
-                             + max(0, chrome_h) + 2)
+                # Row rectangles fill the viewport, so using their width
+                # here would grow the rail each time it is reflowed.
+                margins = rail.contentsMargins()
+                viewport_margins = rail.viewportMargins()
+                chrome_w = (margins.left() + margins.right()
+                            + viewport_margins.left() + viewport_margins.right())
+                content_w = max(self._rail_width(rail),
+                                rail.sizeHintForColumn(0) + chrome_w + 2)
+                content_h = rail.content_height()
                 rail.setMinimumWidth(content_w)
                 rail.setMaximumWidth(content_w)
                 rail.setMinimumHeight(content_h)
@@ -5554,21 +5799,9 @@ class SettingsWindow(QDialog):
             )
 
     def _shortcuts_refresh(self):
-        labels = getattr(self, "_shortcut_summary_labels", None)
-        if not labels:
-            return
-        values = {
-            "dictation": self.conf.get("shortcut") or "Ctrl+Space",
-            "meeting": self.conf.get("meeting_shortcut", ""),
-            "screenshot": self.conf.get("screenshot_shortcut", "Ctrl+Alt+S"),
-            "audio_record": self.conf.get("audio_record_shortcut", ""),
-            "screen_record": self.conf.get("screen_record_shortcut", ""),
-            "speak_read": self.conf.get("tts_shortcut", ""),
-            "speak_stop": self.conf.get("tts_stop_shortcut", ""),
-        }
-        for key, lbl in labels.items():
-            text = values.get(key, "")
-            lbl.setText(text if text else t("Not set"))
+        """Copy each tool's shortcut box into its Shortcuts-page mirror."""
+        for mirror, partner in getattr(self, "_shortcut_mirrors", ()):
+            mirror.setCurrentText(partner.currentText())
 
     def _open_diagnostics(self):
         cfg.LOG_DIR.mkdir(parents=True, exist_ok=True)

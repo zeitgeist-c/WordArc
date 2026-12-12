@@ -299,6 +299,40 @@ class TestApiRotation(unittest.TestCase):
         self.assertEqual(conf["gemini_next_slot"], 0)
         self.assertEqual(conf["gemini_last_used"], ["", ""])
 
+    def test_late_stop_keeps_existing_draft_and_recording(self):
+        for stage in ("cleanup", "minutes"):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as folder:
+                root = pathlib.Path(folder)
+                document, recording = root / "doc.md", root / "rec.wav"
+                _write_stereo(str(recording))
+                original_audio = recording.read_bytes()
+                draft = meeting.build_document("Meeting", "2026-01-01", 1.0, "", "raw transcript")
+                document.write_text(draft, encoding="utf-8")
+                conf = self._rotation_conf()
+                conf["meeting_cleanup"] = stage == "cleanup"
+                pipe = meeting.MeetingPipeline(conf)
+                finished, cancelled = [], []
+                pipe.finished.connect(lambda *args: finished.append(args))
+                pipe.cancelled.connect(cancelled.append)
+
+                def late_answer(*args, **kwargs):
+                    pipe.stop()
+                    return "replacement arriving after cancellation"
+
+                client = mock.Mock(active_slot=1, **{"cleanup.side_effect": late_answer})
+                with mock.patch.object(meeting.api, "GeminiClient", return_value=client), \
+                     mock.patch.object(meeting.cfg, "meeting_paths", return_value=(document, recording)), \
+                     mock.patch.object(meeting.cfg, "update_meeting") as update, \
+                     mock.patch.object(pipe, "_cleanup", side_effect=late_answer):
+                    pipe._work({"base": "test", "status": "transcribed"})
+
+                self.assertEqual(cancelled, ["test"])
+                self.assertEqual(finished, [])
+                self.assertEqual(document.read_text(encoding="utf-8"), draft)
+                self.assertEqual(recording.read_bytes(), original_audio)
+                self.assertEqual(conf["gemini_last_used"], ["", ""])
+                update.assert_called_once_with("test", error=meeting.t("Stopped."))
+
 
 class TestRmsSeries(unittest.TestCase):
     """The per-block RMS vad.analyse consumes; numpy replaced a Python sum()."""

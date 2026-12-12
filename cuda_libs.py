@@ -1,8 +1,8 @@
 """On-demand CUDA runtime for NVIDIA GPUs.
 
 The frozen package carries no CUDA DLLs (2 GB uncompressed). When the user
-asks for the GPU, this module fetches a pinned zip from the release depot,
-verifies its hash, and extracts it under %LOCALAPPDATA%/WordArc/cuda/<tag>.
+asks for the GPU, this module verifies the pinned NVIDIA Windows wheels
+from PyPI and extracts the runtime DLLs under %LOCALAPPDATA%/WordArc/cuda/<tag>.
 ``cuda_runtime`` picks that directory up on its next scan, so no restart
 and no PATH change is needed. Machines without NVIDIA keep running on CPU
 and never download a byte.
@@ -10,20 +10,25 @@ and never download a byte.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
+import re
 import shutil
+import stat
 import tempfile
+import threading
+import time
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import cuda_runtime
 from i18n import t
 
 _log = logging.getLogger("wordarc.cuda_libs")
 
-RELEASE_REPO = "zeitgeist-c/WordArc"
+_publish_lock = threading.Lock()
 
 
 def _pins_path() -> Path:
@@ -35,22 +40,8 @@ def _pins_path() -> Path:
 
 
 def pins() -> dict:
-    """Build pins (tag, file, wheels); sha256 joins after build vendoring."""
-    raw = _pins_path().read_text(encoding="utf-8")
-    data = json.loads(raw)
-    bundled = _bundled_manifest_path()
-    if bundled.is_file():
-        try:
-            extra = json.loads(bundled.read_text(encoding="utf-8"))
-            data = {**data, **extra}
-        except (OSError, ValueError):
-            pass
-    return data
-
-
-def _bundled_manifest_path() -> Path:
-    from brand import resource_path
-    return resource_path("models", "cuda", "cuda-manifest.json")
+    """Return the cache tag, wheel versions and verified PyPI archives."""
+    return json.loads(_pins_path().read_text(encoding="utf-8"))
 
 
 def libs_dir() -> Path:
@@ -58,22 +49,19 @@ def libs_dir() -> Path:
     return config.DATA_DIR / "cuda" / str(pins().get("tag", "cuda-libs-v1"))
 
 
-def download_url() -> str:
-    data = pins()
-    return (f"https://github.com/{RELEASE_REPO}/releases/download/"
-            f"{data['tag']}/{data['file']}")
-
-
 def download_size() -> int:
     try:
-        return int(pins().get("size", 0))
-    except (TypeError, ValueError):
+        return sum(item["size"] for _, item in _archives(pins()))
+    except (CudaLibsError, OSError, ValueError):
         return 0
 
 
 def installed() -> bool:
     """True when the data-dir copy holds every DLL the engine loads."""
-    root = libs_dir()
+    return _has_runtime(libs_dir())
+
+
+def _has_runtime(root: Path) -> bool:
     if not root.is_dir():
         return False
     present = {path.name.lower() for path in root.rglob("*.dll")}
@@ -99,82 +87,129 @@ class CudaLibsError(Exception):
     """Anything the user must hear about the GPU support download."""
 
 
+def _archives(data):
+    try:
+        wheels = data["wheels"]
+        archives = data["archives"]
+        if not wheels or set(wheels) != set(archives):
+            raise ValueError("missing wheel pins")
+        for wheel, version in wheels.items():
+            pin = archives[wheel]
+            url = urlsplit(pin["url"])
+            filename = PurePosixPath(url.path).name
+            prefix = f"{wheel.replace('-', '_')}-{version}-"
+            if (url.scheme != "https" or url.netloc != "files.pythonhosted.org"
+                    or not url.path.startswith("/packages/") or url.query or url.fragment
+                    or not filename.startswith(prefix) or not filename.endswith("-win_amd64.whl")
+                    or not re.fullmatch(r"[0-9a-fA-F]{64}", pin["sha256"])
+                    or type(pin["size"]) is not int or pin["size"] <= 0):
+                raise ValueError("invalid wheel pin")
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise CudaLibsError(t("GPU support has no verified build yet.")) from exc
+    return tuple((wheel, archives[wheel]) for wheel in wheels)
+
+
+def _extract_wheel(archive, dest, package, check_stop):
+    with zipfile.ZipFile(archive) as bundle:
+        for member in bundle.infolist():
+            check_stop()
+            name = member.filename
+            path = PurePosixPath(name)
+            if path.is_absolute() or ".." in path.parts or "\\" in name or ":" in name:
+                raise zipfile.BadZipFile(name)
+            if (len(path.parts) != 4 or path.parts[:2] != ("nvidia", package)
+                    or path.parts[2] not in ("bin", "lib") or path.suffix.lower() != ".dll"):
+                continue
+            if (not re.fullmatch(r"[a-zA-Z0-9_.-]+", path.name)
+                    or PureWindowsPath(path.name).is_reserved()
+                    or stat.S_ISLNK(member.external_attr >> 16)):
+                raise zipfile.BadZipFile(name)
+            target = dest.joinpath(*path.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with bundle.open(member) as source, target.open("xb") as output:
+                while chunk := source.read(1024 * 1024):
+                    check_stop()
+                    output.write(chunk)
+
+
+def _move_runtime_dir(source, destination):
+    # Windows can briefly block moving a tree of freshly written DLLs while
+    # they are being scanned. Retry only the access and sharing errors.
+    deadline = time.monotonic() + 12.0
+    while True:
+        try:
+            source.rename(destination)
+            return
+        except OSError as exc:
+            remaining = deadline - time.monotonic()
+            if getattr(exc, "winerror", None) not in (5, 32, 33) or remaining <= 0:
+                raise
+            time.sleep(min(0.4, remaining))
+
+
 def ensure(progress=None, should_stop=None) -> Path:
     """Download and extract the runtime; returns its directory.
 
     ``progress`` takes ``(completed, total)`` bytes. Raises
-    ``CudaLibsError`` with a user-readable message on any failure; a
-    half-written directory is removed so the next attempt starts clean.
+    ``CudaLibsError`` on failure. Files become visible as one complete runtime.
     """
     import update as update_mod
 
-    data = pins()
-    try:
-        sha256 = data["sha256"]
-    except KeyError as exc:
-        raise CudaLibsError(
-            t("GPU support has no verified build yet.")) from exc
     root = libs_dir()
-    if installed():
+    if _has_runtime(root):
         return root
-    info = update_mod.UpdateInfo(
-        version=str(data["tag"]), asset_name=str(data["file"]),
-        download_url=download_url(), sha256=sha256,
-        size=download_size(), page_url="")
-    tmp = Path(tempfile.mkdtemp(prefix="wordarc-cuda-"))
-    archive = tmp / data["file"]
-    try:
-        def _progress(done, total):
-            if progress is not None:
-                progress(done, total)
-            if should_stop is not None and should_stop():
-                raise _Cancelled()
-        try:
-            update_mod.download(info, archive, progress=_progress)
-        except update_mod.UpdateError as exc:
-            if str(exc) == "cancelled" or isinstance(exc, _Cancelled):
-                raise CudaLibsError(t("cancelled"))
-            raise CudaLibsError(str(exc)) from exc
-        except _Cancelled:
+    archives = _archives(pins())
+    total = sum(pin["size"] for _, pin in archives)
+    cancel = SimpleNamespace(is_set=should_stop) if should_stop is not None else None
+
+    def check_stop():
+        if cancel is not None and cancel.is_set():
             raise CudaLibsError(t("cancelled"))
-        shutil.rmtree(root, ignore_errors=True)
-        root.mkdir(parents=True, exist_ok=True)
-        try:
-            with zipfile.ZipFile(archive) as bundle:
-                # The digest proves this is our zip, but the extraction still
-                # refuses a path that would land outside the target: a future
-                # re-packaging mistake must not write over the disk.
-                for name in bundle.namelist():
-                    path = Path(name)
-                    if path.is_absolute() or ".." in path.parts or ":" in name:
-                        raise CudaLibsError(
-                            t("The GPU support file is damaged. Try again."))
-                bundle.extractall(root)
-        except (zipfile.BadZipFile, OSError, CudaLibsError) as exc:
-            shutil.rmtree(root, ignore_errors=True)
-            if isinstance(exc, CudaLibsError):
-                raise
-            raise CudaLibsError(
-                t("The GPU support file is damaged. Try again.")) from exc
-        if not installed():
-            shutil.rmtree(root, ignore_errors=True)
-            raise CudaLibsError(
-                t("The GPU support file is incomplete. Try again."))
-        _drop_older_tags(root.parent)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+
+    try:
+        check_stop()
+        root.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="wordarc-cuda-", dir=root.parent) as tmp:
+            staging = Path(tmp)
+            payload = staging / "runtime"
+            completed = 0
+            for wheel, pin in archives:
+                check_stop()
+                name = PurePosixPath(urlsplit(pin["url"]).path).name
+                info = update_mod.UpdateInfo(root.name, name, pin["url"],
+                                             pin["sha256"], pin["size"], "")
+                archive = staging / name
+
+                def report(done, _total, offset=completed, size=info.size):
+                    if progress is not None:
+                        progress(offset + min(done, size), total)
+
+                update_mod.download(info, archive, progress=report, cancel=cancel)
+                package = wheel.removeprefix("nvidia-").removesuffix("-cu12").replace("-", "_")
+                _extract_wheel(archive, payload, package, check_stop)
+                archive.unlink()
+                completed += info.size
+            if not _has_runtime(payload):
+                raise CudaLibsError(t("The GPU support file is incomplete. Try again."))
+            with _publish_lock:
+                check_stop()
+                if not _has_runtime(root):
+                    # Keep a recovery copy outside staging if rollback itself
+                    # is temporarily blocked.
+                    previous = root.parent / f"{staging.name}-previous"
+                    if root.exists() or root.is_symlink():
+                        _move_runtime_dir(root, previous)
+                    try:
+                        _move_runtime_dir(payload, root)
+                    except OSError:
+                        if previous.exists() or previous.is_symlink():
+                            _move_runtime_dir(previous, root)
+                        raise
+                    else:
+                        shutil.rmtree(previous, ignore_errors=True)
+    except update_mod.UpdateError as exc:
+        raise CudaLibsError(t("cancelled") if str(exc) == "cancelled" else str(exc)) from exc
+    except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
+        raise CudaLibsError(t("The GPU support file is damaged. Try again.")) from exc
     _log.info("cuda libs ready: %s", root)
     return root
-
-
-class _Cancelled(Exception):
-    pass
-
-
-def _drop_older_tags(base: Path) -> None:
-    """Remove superseded tag dirs; the models next door are untouched."""
-    keep = libs_dir().name
-    with contextlib.suppress(OSError):
-        for entry in base.iterdir():
-            if entry.is_dir() and entry.name != keep:
-                shutil.rmtree(entry, ignore_errors=True)

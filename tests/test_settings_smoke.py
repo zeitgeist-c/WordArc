@@ -10,7 +10,7 @@ from unittest import mock
 
 from PyQt6.QtCore import QRect, QEvent, QTimer, Qt
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QImage
-from PyQt6.QtWidgets import QApplication, QComboBox
+from PyQt6.QtWidgets import QApplication, QComboBox, QPushButton
 
 import audio
 import config as cfg
@@ -266,7 +266,7 @@ class TestSettingsSmoke(unittest.TestCase):
         self.assertEqual(window.current_page(), "screenshot")
         self.assertEqual(window.screenshot_shortcut.currentText(), "Ctrl+Alt+S")
 
-    def test_noop_save_preserves_every_config_key_and_emits_once(self):
+    def test_noop_save_preserves_every_config_key_and_leaves_startup_alone(self):
         window = self.window
         before = dict(window.conf.data)
         applied = mock.Mock()
@@ -275,7 +275,7 @@ class TestSettingsSmoke(unittest.TestCase):
              mock.patch.object(settings_ui, "info_box"):
             window._save()
         self.assertEqual(window.conf.data, before)
-        startup_set.assert_called_once_with(True)
+        startup_set.assert_not_called()
         cfg.credential_store.write_all.assert_called_once_with([])
         applied.assert_called_once_with()
 
@@ -321,6 +321,69 @@ class TestSettingsSmoke(unittest.TestCase):
                 self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         cfg.credential_store.write_all.assert_called_once_with([])
 
+    def test_partial_vault_read_cannot_replace_a_complete_keyring(self):
+        failed = cfg.credential_store.CredentialError("locked")
+        with mock.patch.object(cfg.credential_store, "read_all",
+                               side_effect=[failed, ["first", "second"]]), \
+             mock.patch.object(cfg.credential_store, "read", return_value="first"), \
+             mock.patch.object(settings_ui, "warn_box") as warned:
+            loaded = settings_ui.SettingsWindow(cfg.Config(), "wordarc toggle")
+            try:
+                self.assertEqual(loaded._gemini_keys, ["first"])
+                self.assertFalse(loaded._gemini_keys_trusted)
+                self.assertFalse(loaded._save(quiet=True))
+            finally:
+                loaded.close()
+                loaded.deleteLater()
+                self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        warned.assert_called_once()
+        cfg.credential_store.write_all.assert_not_called()
+        settings_ui.startup.set_enabled.assert_not_called()
+
+    def test_save_requires_a_complete_snapshot_to_roll_back_key_changes(self):
+        window = self.window
+        failed = cfg.credential_store.CredentialError("locked")
+        with mock.patch.object(cfg.credential_store, "read_all", side_effect=failed), \
+             mock.patch.object(settings_ui, "warn_box") as warned:
+            self.assertFalse(window._save(quiet=True))
+        warned.assert_called_once()
+        cfg.credential_store.write_all.assert_not_called()
+        settings_ui.startup.set_enabled.assert_not_called()
+
+    def test_saving_other_settings_does_not_write_startup_registration(self):
+        self.window.close_to_tray.setChecked(False)
+        with mock.patch.object(settings_ui.startup, "set_enabled",
+                               side_effect=settings_ui.startup.StartupError("denied")) as startup:
+            self.assertTrue(self.window._save(quiet=True))
+        startup.assert_not_called()
+        self.assertFalse(self.window.conf["close_to_tray"])
+
+    def test_failed_settings_write_restores_startup_registration(self):
+        self.window.start_with_windows.setChecked(False)
+        with mock.patch.object(self.window.conf, "save", side_effect=OSError("disk full")), \
+             mock.patch.object(settings_ui, "warn_box"), \
+             mock.patch.object(settings_ui.startup, "set_enabled") as startup:
+            self.assertFalse(self.window._save(quiet=True))
+        self.assertEqual(startup.call_args_list, [mock.call(False), mock.call(True)])
+        self.assertTrue(self.window.conf["start_with_windows"])
+
+    def test_screen_record_target_picker_loads_the_requested_target_type(self):
+        window = self.window
+        targets = settings_ui.window_targets
+        with mock.patch.object(targets, "list_windows", return_value=[
+                targets.WindowTarget(42, "Test editor", "test.exe", QRect(), False),
+        ]), mock.patch.object(targets, "list_browser_tabs", return_value=[
+                targets.TabTarget(43, "Test browser", "Test page", True, QRect()),
+        ]):
+            window.show_screen_record_target_picker("window")
+            self.assertEqual(window.current_page(), "screen_record")
+            self.assertTrue(window.screen_rec_mode_buttons["window"].isChecked())
+            self.assertEqual(window.screen_rec_window.currentData(), 42)
+            window.show_screen_record_target_picker("tab")
+            self.assertTrue(window.screen_rec_mode_buttons["tab"].isChecked())
+            self.assertEqual(window.screen_rec_tab.currentData(),
+                             (43, "Test page", QRect()))
+
     def test_agent_surface_is_gone_and_legacy_values_survive_save(self):
         window = self.window
         window.conf["assistant_provider"] = "codex"
@@ -355,6 +418,78 @@ class TestSettingsSmoke(unittest.TestCase):
             loaded.close()
             loaded.deleteLater()
             self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def test_shortcuts_page_edits_the_same_shortcut_as_the_tool(self):
+        window = self.window
+        mirrors = {partner: mirror for mirror, partner in window._shortcut_mirrors}
+        # Every global shortcut has an editable row, the new one included.
+        for attr in ("shortcut", "meeting_shortcut", "tts_shortcut",
+                     "tts_stop_shortcut", "screenshot_shortcut",
+                     "all_screens_shortcut", "audio_record_shortcut",
+                     "screen_record_shortcut"):
+            self.assertIn(getattr(window, attr), mirrors, attr)
+        # Tool box -> Shortcuts page.
+        window.tts_shortcut.assign("Ctrl+Alt+R")
+        self.assertEqual(mirrors[window.tts_shortcut].currentText(), "Ctrl+Alt+R")
+        # Shortcuts page -> tool box, and Save writes the shared value.
+        mirrors[window.all_screens_shortcut].assign("Shift+F12")
+        mirrors[window.shortcut].assign("")
+        self.assertEqual(window.all_screens_shortcut.currentText(), "Shift+F12")
+        with mock.patch.object(settings_ui.startup, "set_enabled"), \
+             mock.patch.object(settings_ui, "info_box"):
+            self.assertTrue(window._save(quiet=True))
+        self.assertEqual(window.conf["all_screens_shortcut"], "Shift+F12")
+        self.assertEqual(window.conf["tts_shortcut"], "Ctrl+Alt+R")
+        self.assertEqual(window.conf["shortcut"], "Ctrl+Space")
+        self.assertEqual(window.shortcut.currentText(), "Ctrl+Space")
+        self.assertEqual(mirrors[window.shortcut].currentText(), "Ctrl+Space")
+        # Clearing from the page clears the tool's box too.
+        mirrors[window.tts_shortcut].assign("")
+        self.assertEqual(window.tts_shortcut.currentText(), "")
+
+    def test_shortcut_controls_fit_at_narrow_and_wide_window_sizes(self):
+        window = self.window
+        window.show()
+        window.navigate_to("settings", "shortcuts")
+        for width in (window.width(), 520, 1400):
+            with self.subTest(width=width):
+                window.resize(width, 750)
+                for _ in range(6):
+                    self.app.processEvents()
+                for field, _partner in window._shortcut_mirrors:
+                    row = field.parentWidget()
+                    boxes = [widget.geometry() for widget in
+                             [field, *row.findChildren(QPushButton)]]
+                    for index, box in enumerate(boxes):
+                        self.assertTrue(row.rect().contains(box), (row.rect(), box))
+                        for other in boxes[index + 1:]:
+                            self.assertFalse(box.intersects(other),
+                                             (row.rect(), box, other))
+                bar = window._settings_scroller.verticalScrollBar()
+                bar.setValue(bar.maximum())
+                self.app.processEvents()
+                self.assertTrue(_fully_on_screen(window, field.line))
+
+    def test_menus_and_sections_end_at_their_content(self):
+        window = self.window
+        window.resize(1300, 1000)
+        window.show()
+        window.navigate_to("settings", "api_keys")
+        for _ in range(4):
+            self.app.processEvents()
+        for rail in (window.nav, window.settings_section_list):
+            last = rail.item(rail.count() - 1)
+            self.assertLessEqual(rail.height(), rail.content_height() + 1)
+            self.assertGreaterEqual(rail.viewport().height(),
+                                    rail.visualItemRect(last).bottom())
+        # A short section is not stretched to the tallest one's height.
+        page = window.settings_sections.currentWidget()
+        self.assertLess(window.settings_sections.sizeHint().height(),
+                        window.settings_sections.widget(
+                            window._section_index["application"]).sizeHint().height())
+        self.assertEqual(window.settings_sections.sizeHint().height(),
+                         page.sizeHint().height())
+        window.hide()
 
     def test_duplicate_shortcuts_are_rejected_before_changing_config(self):
         window = self.window
@@ -472,6 +607,7 @@ class TestSettingsSmoke(unittest.TestCase):
 
     def test_startup_failure_does_not_report_success_or_apply(self):
         window = self.window
+        window.start_with_windows.setChecked(False)
         applied = mock.Mock()
         window.applied.connect(applied)
         with mock.patch.object(
@@ -1726,6 +1862,7 @@ class TestDropdownsStayOnScreen(unittest.TestCase):
             window = settings_ui.SettingsWindow(conf, "wordarc toggle")
             try:
                 window.max_seconds.setValue(original_max + 30)
+                window.start_with_windows.setChecked(False)
                 with mock.patch.object(settings_ui.startup, "set_enabled",
                                        side_effect=settings_ui.startup.StartupError("denied")), \
                      mock.patch.object(settings_ui, "warn_box"):

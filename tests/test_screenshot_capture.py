@@ -859,24 +859,14 @@ class TestOcrExtraction(unittest.TestCase):
         self.assertEqual(spoken, ["merhaba"])
         self.assertEqual(copied, ["merhaba"])
 
-    def test_active_window_rect_scales_physical_pixels_by_dpr(self):
-        controller = screenshot_capture.ScreenshotController(ScreenshotConfig())
-        self.addCleanup(controller.shutdown)
-        self.addCleanup(controller.deleteLater)
+    def test_window_capture_region_scales_physical_pixels_by_dpr(self):
         screen = mock.Mock()
         screen.geometry.return_value = QRect(0, 0, 1280, 720)
         screen.devicePixelRatio.return_value = 1.5
-        controller._screen = screen
-
-        import ctypes
-        def fake_get_rect(hwnd, ptr):
-            rect = ctypes.cast(ptr, ctypes.POINTER(ctypes.wintypes.RECT)).contents
-            rect.left, rect.top, rect.right, rect.bottom = 150, 300, 750, 900
-            return 1
-
-        with mock.patch.object(ctypes.windll.user32, "GetForegroundWindow", return_value=42), \
-             mock.patch.object(ctypes.windll.user32, "GetWindowRect", side_effect=fake_get_rect):
-            box = controller._active_window_rect()
+        with mock.patch.object(screenshot_capture.QGuiApplication, "screens", return_value=[screen]):
+            target, box = screenshot_capture.ScreenshotController._window_capture_region(
+                QRect(150, 300, 600, 600))
+        self.assertIs(target, screen)
         self.assertEqual(box, QRect(100, 200, 400, 400))
 
     def test_speak_capture_restores_helpers_even_when_owner_stays_hidden(self):
@@ -933,14 +923,44 @@ class TestOcrExtraction(unittest.TestCase):
         delay_mock.assert_called_once()
 
         with mock.patch.object(screenshot_capture.window_targets, "focus_window", return_value=True) as focus_mock, \
-             mock.patch.object(screenshot_capture.window_targets, "get_window_rect", return_value=QRect(2000, 20, 800, 600)), \
-             mock.patch.object(screenshot_capture.QGuiApplication, "screenAt", return_value=s1), \
              mock.patch.object(controller, "_begin_capture_delay") as delay_mock:
             controller.start_for_target("window", 9999)
         focus_mock.assert_called_once_with(9999)
         self.assertEqual(controller._mode, "target_window")
         self.assertEqual(controller._target_hwnd, 9999)
         delay_mock.assert_called_once()
+
+    def test_window_capture_uses_physical_bounds_of_scaled_secondary_screen(self):
+        import ctypes
+        physical_window = QRect(3500, 100, 240, 200)
+
+        for mode in ("window", "target_window"):
+            with self.subTest(mode=mode):
+                controller = screenshot_capture.ScreenshotController(ScreenshotConfig())
+                self.addCleanup(controller.deleteLater)
+                self.addCleanup(controller.shutdown)
+                primary, secondary = mock.Mock(), mock.Mock()
+                primary.geometry.return_value = QRect(0, 0, 1920, 1080)
+                primary.devicePixelRatio.return_value = 1.0
+                secondary.geometry.return_value = QRect(1920, 0, 1280, 720)
+                secondary.devicePixelRatio.return_value = 1.5
+                primary.grabWindow.return_value = screenshot_capture.QPixmap(1920, 1080)
+                secondary.grabWindow.return_value = screenshot_capture.QPixmap(1920, 1080)
+                controller._screen = primary
+                controller._mode = mode
+                with mock.patch.object(screenshot_capture.QGuiApplication, "screens", return_value=[primary, secondary]), \
+                     mock.patch.object(screenshot_capture.QGuiApplication, "primaryScreen", return_value=primary), \
+                     mock.patch.object(screenshot_capture.window_targets, "focus_window", return_value=True), \
+                     mock.patch.object(screenshot_capture.window_targets, "get_window_rect", return_value=physical_window), \
+                     mock.patch.object(ctypes.windll.user32, "GetForegroundWindow", return_value=42), \
+                     mock.patch.object(controller, "_begin_capture_delay"):
+                    if mode == "target_window":
+                        controller.start_for_target("window", 42)
+                    controller._capture_screen()
+                primary.grabWindow.assert_not_called()
+                secondary.grabWindow.assert_called_once_with(0)
+                self.assertIs(controller._overlay.screen, secondary)
+                self.assertEqual(controller._overlay.selection, QRect(1053, 67, 160, 133))
 
 
 if __name__ == "__main__":

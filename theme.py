@@ -687,6 +687,51 @@ def stylesheet(colors: Palette) -> str:
         font-weight: 700;
     }}
     QLabel#saveBannerText {{ color: {colors.text}; font-weight: 600; }}
+    QLabel#shortcutGroup {{
+        color: {colors.violet};
+        font-size: 8.5pt;
+        font-weight: 700;
+        letter-spacing: 0.5px;
+        padding-top: 10px;
+    }}
+    QFrame#shortcutRow {{
+        background: transparent;
+        border: 0;
+        border-bottom: 1px solid {subtle_border};
+    }}
+    QFrame#shortcutRow[last="true"] {{ border-bottom: 0; }}
+    QLabel#shortcutIcon {{
+        background: {colors.chip_bg};
+        border: 0;
+        border-radius: 8px;
+    }}
+    QLabel#shortcutName {{ font-weight: 600; color: {colors.text}; }}
+    QPushButton#shortcutClear {{
+        background: {colors.surface_alt};
+        border: 1px solid {colors.border};
+        border-radius: 7px;
+        padding: 0;
+        min-width: 30px;
+        max-width: 30px;
+        min-height: 30px;
+        max-height: 30px;
+        color: {colors.muted};
+        font-size: 13pt;
+        font-weight: 600;
+    }}
+    QPushButton#shortcutClear:hover {{
+        background: {colors.hover};
+        color: {colors.danger};
+        border-color: {danger_border};
+    }}
+    QPushButton#linkButton {{
+        background: transparent;
+        border: 0;
+        padding: 0 4px;
+        color: {colors.violet};
+        font-weight: 600;
+    }}
+    QPushButton#linkButton:hover {{ text-decoration: underline; }}
     QLabel#keyChip {{
         color: {colors.violet};
         background: {colors.chip_bg};

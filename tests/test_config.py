@@ -9,6 +9,22 @@ class TestConfigPaths(unittest.TestCase):
     def test_data_dir_uses_localappdata(self):
         self.assertEqual(cfg.DATA_DIR.name, "WordArc")
 
+class TestRecordingRescue(unittest.TestCase):
+    def test_same_second_recording_rescues_preserve_every_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            with mock.patch.object(cfg, "RECORDINGS_DIR", root / "rescued"), \
+                 mock.patch.object(cfg.time, "strftime", return_value="fixed-time"):
+                paths = []
+                for index in range(7):
+                    source = root / f"take-{index}.wav"
+                    source.write_bytes(bytes([index]))
+                    paths.append(cfg.rescue_recording(source))
+            self.assertEqual(len(set(paths)), 7)
+            self.assertEqual([pathlib.Path(path).read_bytes() for path in paths],
+                             [bytes([index]) for index in range(7)])
+
+
 class TestConfigLoadSave(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -35,6 +51,7 @@ class TestConfigLoadSave(unittest.TestCase):
         self.assertTrue(c["start_with_windows"])
         self.assertTrue(c["close_to_tray"])
         self.assertEqual(c["screenshot_shortcut"], "Ctrl+Alt+S")
+        self.assertEqual(c["all_screens_shortcut"], "Alt+Pause")
         self.assertEqual(c["screenshot_directory"], "")
         self.assertEqual(c["screenshot_format"], "PNG")
     def test_invalid_theme_falls_back_to_dark(self):
@@ -52,6 +69,16 @@ class TestConfigLoadSave(unittest.TestCase):
 
     def test_local_device_defaults_to_auto_and_bad_values_migrate(self):
         self.assertEqual(cfg.Config()["local_stt_device"], "auto")
+
+    @unittest.skipUnless(os.name == "nt", "Uses Windows shortcut parsing")
+    def test_upgrade_preserves_an_existing_alt_pause_binding(self):
+        cfg.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.CONFIG_FILE.write_text(json.dumps({
+            "audio_record_shortcut": "Menu + Pause",
+        }), encoding="utf-8")
+        config = cfg.Config()
+        self.assertEqual(config["audio_record_shortcut"], "Menu + Pause")
+        self.assertEqual(config["all_screens_shortcut"], "")
         cfg.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         cfg.CONFIG_FILE.write_text(json.dumps({"local_stt_device": "gpu"}), encoding="utf-8")
         self.assertEqual(cfg.Config()["local_stt_device"], "auto")

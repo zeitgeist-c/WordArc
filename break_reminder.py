@@ -128,6 +128,7 @@ class BreakEngine:
         self._done_until = 0.0
         self._paused_from = BreakPhase.WORKING
         self._paused_remaining = 0.0
+        self._paused_work_remaining = 0.0
         self._auto_paused = False
 
     # ---- configuration -------------------------------------------------
@@ -144,7 +145,11 @@ class BreakEngine:
             elif self._paused_from == BreakPhase.BREAK:
                 self._paused_remaining = max(
                     0.0, self._paused_remaining + (break_s - self.break_s))
-        elif self.phase in (BreakPhase.WORKING, BreakPhase.REMINDER):
+            elif self._paused_from == BreakPhase.BREAK_DONE:
+                self._paused_work_remaining = max(
+                    0.0, self._paused_work_remaining + (work_s - self.work_s))
+        elif self.phase in (BreakPhase.WORKING, BreakPhase.REMINDER,
+                            BreakPhase.BREAK_DONE):
             self._deadline += work_s - self.work_s
         elif self.phase == BreakPhase.BREAK:
             self._deadline += break_s - self.break_s
@@ -252,6 +257,9 @@ class BreakEngine:
         """Shared freeze for manual pause and sleep/lock; only the flag differs."""
         self._paused_from = self.phase
         self._paused_remaining = max(0.0, self._phase_remaining(now))
+        if self.phase == BreakPhase.BREAK_DONE:
+            # The next work period runs behind the brief 00:00 display.
+            self._paused_work_remaining = max(0.0, self._deadline - now)
         self._auto_paused = auto
         self.phase = BreakPhase.PAUSED
 
@@ -262,9 +270,11 @@ class BreakEngine:
         self.phase = self._paused_from
         if self.phase == BreakPhase.BREAK_DONE:
             self._done_until = now + self._paused_remaining
+            self._deadline = now + self._paused_work_remaining
         else:
             self._deadline = now + self._paused_remaining
         self._paused_remaining = 0.0
+        self._paused_work_remaining = 0.0
         self._auto_paused = False
         return True
 

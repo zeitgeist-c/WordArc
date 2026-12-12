@@ -121,6 +121,112 @@ class TestAudioRecorder(unittest.TestCase):
             self.app.processEvents()
             self.assertFalse(os.path.exists(cancel_target))
 
+    def test_device_error_keeps_audio_already_captured(self):
+        rec = audio_recorder.AudioRecorder()
+        saved, errors = [], []
+        rec.stopped.connect(lambda path, _duration: saved.append(path))
+        rec.failed.connect(errors.append)
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             mock.patch.object(audio_recorder.audio, "_match_input_device", return_value=None), \
+             mock.patch.object(audio_recorder.audio, "_open_portaudio_stream",
+                               side_effect=lambda **kw: _FakeStream(kw["callback"])):
+            self.assertTrue(rec.start(output_dir=tmpdir))
+            stream = rec._mic_stream
+            pcm = np.full((320, 1), 1000, dtype=np.int16)
+            stream.cb(pcm, 320, None, None)
+            stream.cb(pcm, 320, None, True)
+            rec.stop(wait=True)
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(len(saved), 1)
+            with wave.open(saved[0], "rb") as original:
+                self.assertEqual(original.getnframes(), 320)
+
+    def test_failed_conversion_leaves_existing_audio_and_keeps_original_wav(self):
+        rec = audio_recorder.AudioRecorder()
+        saved = []
+        rec.stopped.connect(lambda path, _duration: saved.append(path))
+
+        def partial_conversion(cmd, **_kwargs):
+            pathlib.Path(cmd[-1]).write_bytes(b"partial mp3")
+            return mock.Mock(returncode=1, stdout="", stderr="forced conversion failure")
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             mock.patch.object(audio_recorder.audio, "_match_input_device", return_value=None), \
+             mock.patch.object(audio_recorder.audio, "_open_portaudio_stream",
+                               side_effect=lambda **kw: _FakeStream(kw["callback"])), \
+             mock.patch.object(audio_recorder.ffmpeg_path, "ffmpeg", return_value="ffmpeg"), \
+             mock.patch.object(audio_recorder.subprocess, "run", side_effect=partial_conversion):
+            folder = pathlib.Path(tmpdir)
+            mp3, original_wav = folder / "take.mp3", folder / "take.wav"
+            mp3.write_bytes(b"original mp3")
+            original_wav.write_bytes(b"original WAV")
+            self.assertTrue(rec.start(target_path=str(mp3), output_format="mp3"))
+            pcm = np.full((320, 1), 1000, dtype=np.int16)
+            rec._mic_stream.cb(pcm, 320, None, None)
+            rec.stop(wait=True)
+
+            self.assertEqual(mp3.read_bytes(), b"original mp3")
+            self.assertEqual(original_wav.read_bytes(), b"original WAV")
+            recovered = folder / "take_2.wav"
+            self.assertEqual(saved, [str(recovered)])
+            self.assertEqual(set(folder.iterdir()), {mp3, original_wav, recovered})
+            with wave.open(str(recovered), "rb") as result:
+                self.assertEqual(result.getnframes(), 320)
+
+    def test_generated_name_does_not_replace_existing_recording(self):
+        rec = audio_recorder.AudioRecorder()
+        saved = []
+        rec.stopped.connect(lambda path, _duration: saved.append(path))
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             mock.patch.object(audio_recorder.audio, "_match_input_device", return_value=None), \
+             mock.patch.object(audio_recorder.audio, "_open_portaudio_stream",
+                               side_effect=lambda **kw: _FakeStream(kw["callback"])), \
+             mock.patch.object(audio_recorder, "datetime") as clock:
+            clock.now.return_value.strftime.return_value = "fixed"
+            existing = pathlib.Path(tmpdir) / "audio_fixed.wav"
+            existing.write_bytes(b"previous recording")
+            self.assertTrue(rec.start(output_dir=tmpdir))
+            pcm = np.full((320, 1), 1000, dtype=np.int16)
+            rec._mic_stream.cb(pcm, 320, None, None)
+            rec.stop(wait=True)
+
+            self.assertEqual(saved, [str(existing.with_name("audio_fixed_2.wav"))])
+            self.assertEqual(existing.read_bytes(), b"previous recording")
+
+    def test_invalid_save_folder_reports_start_error(self):
+        rec = audio_recorder.AudioRecorder()
+        errors = []
+        rec.failed.connect(errors.append)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            file = pathlib.Path(tmpdir) / "not-a-folder"
+            file.touch()
+            self.assertFalse(rec.start(output_dir=file))
+            self.assertFalse(rec.active)
+            self.assertEqual(len(errors), 1)
+            self.assertIn(file.name, errors[0])
+
+    def test_unavailable_destination_reports_recovery_path(self):
+        rec = audio_recorder.AudioRecorder()
+        errors = []
+        rec.failed.connect(errors.append)
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             mock.patch.object(audio_recorder.audio, "_match_input_device", return_value=None), \
+             mock.patch.object(audio_recorder.audio, "_open_portaudio_stream",
+                               side_effect=lambda **kw: _FakeStream(kw["callback"])), \
+             mock.patch.object(audio_recorder, "publish_recording",
+                               side_effect=PermissionError("destination denied")):
+            self.assertTrue(rec.start(output_dir=tmpdir))
+            pcm = np.full((320, 1), 1000, dtype=np.int16)
+            rec._mic_stream.cb(pcm, 320, None, None)
+            rec.stop(wait=True)
+
+            recovered, = pathlib.Path(tmpdir).iterdir()
+            self.assertEqual(len(errors), 1)
+            self.assertIn(str(recovered), errors[0])
+            self.assertIn("destination denied", errors[0])
+            with wave.open(str(recovered), "rb") as result:
+                self.assertEqual(result.getnframes(), 320)
+
     def test_transcode_wav_mp3_and_opus_invokes_ffmpeg(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             src = pathlib.Path(tmpdir) / "in.wav"

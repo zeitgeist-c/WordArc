@@ -252,6 +252,22 @@ class TestEngine(unittest.TestCase):
         engine.apply_durations(30 * 60, 5 * 60, clock())
         self.assertEqual(engine.remaining(clock()), 30 * 60 - 60)
 
+    def test_sleep_during_break_done_freezes_the_next_work_period(self):
+        engine, clock = make_engine()
+        engine.set_enabled(True)
+        clock.advance(engine.work_s)
+        engine.refresh()
+        engine.start_break()
+        clock.advance(engine.break_s)
+        self.assertEqual(engine.refresh(), ["break_finished"])
+        self.assertTrue(engine.on_suspend())
+        clock.advance(engine.work_s + 1)
+        self.assertTrue(engine.on_resume())
+        clock.advance(br.BREAK_DONE_S)
+        self.assertEqual(engine.refresh(), ["work_started"])
+        self.assertEqual(engine.remaining(), engine.work_s - br.BREAK_DONE_S)
+        self.assertEqual(engine.refresh(), [])
+
 
 class FakeConf(dict):
     def get(self, key, default=None):

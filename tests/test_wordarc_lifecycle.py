@@ -61,6 +61,28 @@ def test_other_tray_reasons_stay_inert():
     controller._toggle.assert_not_called()
 
 
+@pytest.mark.parametrize("mode", ["window", "tab"])
+def test_tray_screen_record_opens_picker_for_modes_without_a_saved_target(mode):
+    controller = _controller(True)
+    controller.open_settings = mock.Mock()
+    controller.settings_window = mock.Mock()
+    controller._start_screen_record = mock.Mock()
+    controller._tray_start_screen_mode(mode)
+    controller.open_settings.assert_called_once_with()
+    controller.settings_window.show_screen_record_target_picker.assert_called_once_with(mode)
+    controller._start_screen_record.assert_not_called()
+
+
+def test_audio_capture_failure_stops_to_preserve_captured_data():
+    controller = _controller(True)
+    controller.settings_window = mock.Mock()
+    controller.tray = mock.Mock()
+    controller.audio_recorder = mock.Mock(active=True)
+    controller._refresh_tray = mock.Mock()
+    controller._on_audio_rec_failed("device disconnected")
+    controller.audio_recorder.stop.assert_called_once_with()
+
+
 def test_hotkey_failure_names_the_action():
     controller = _controller(True)
     controller.conf = {"shortcut": "ScrollLock", "meeting_shortcut": "",
@@ -232,6 +254,8 @@ def test_shutdown_stops_meeting_pipeline_without_missing_cancel_method():
     controller.cancel_hotkey = mock.Mock()
     controller.pipeline = mock.Mock()
     controller.meetings = mock.Mock(spec=["stop"])
+    controller.audio_recorder = mock.Mock(spec=["stop"])
+    controller.screen_recorder = mock.Mock(spec=["stop"])
     controller.state = wordarc.IDLE
     controller.meeting_state = wordarc.M_IDLE
     controller.overlay = mock.Mock()
@@ -241,6 +265,8 @@ def test_shutdown_stops_meeting_pipeline_without_missing_cancel_method():
 
     controller.screenshot_controller.shutdown.assert_called_once_with()
     controller.meetings.stop.assert_called_once_with()
+    controller.audio_recorder.stop.assert_called_once_with(wait=True)
+    controller.screen_recorder.stop.assert_called_once_with(wait=True)
     controller.cancel_hotkey.stop.assert_called_once_with()
 
 

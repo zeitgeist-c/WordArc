@@ -127,6 +127,26 @@ class TestWindowTargets(unittest.TestCase):
         self.assertIsNotNone(tabs[1].viewport_rect)
         self.assertGreater(tabs[1].viewport_rect.top(), win2.rect.top())
 
+    def test_cannot_focus_window_when_windows_denies_foreground(self):
+        user32 = mock.Mock()
+        user32.IsIconic.return_value = False
+        user32.SetForegroundWindow.return_value = False
+        user32.GetForegroundWindow.return_value = 42
+        types = mock.Mock(HWND=int)
+        with mock.patch.object(window_targets.sys, "platform", "win32"), \
+             mock.patch.object(window_targets, "_win32_apis",
+                               return_value=(None, types, user32, None, None)):
+            self.assertFalse(window_targets.focus_window(19))
+
+    def test_closed_tab_is_not_replaced_with_another_browser_tab(self):
+        window = window_targets.WindowTarget(42, "Open tab - Firefox", "firefox.exe",
+                                             QRect(0, 0, 100, 100), True)
+        with mock.patch.object(window_targets, "focus_window", return_value=True), \
+             mock.patch.object(window_targets, "_activate_named_tab", return_value=False), \
+             mock.patch.object(window_targets, "list_windows", return_value=[window]):
+            self.assertIsNone(window_targets.focus_browser_tab(42, "Closed tab"))
+            self.assertEqual(window_targets.focus_browser_tab(42, window.title), window.rect)
+
 
 if __name__ == "__main__":
     unittest.main()

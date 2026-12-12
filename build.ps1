@@ -21,8 +21,8 @@ function Invoke-Gate {
     }
 }
 
-$ExpectedFfmpegVersion = "8.1.1-essentials_build-www.gyan.dev"
-$ExpectedFfmpegSha256 = "228D7A8556258DE907FDB55F36850078EBC7680B84EC30D84EA02E99BEC1D1EB"
+$ExpectedFfmpegVersion = "8.1.2-essentials_build-www.gyan.dev"
+$ExpectedFfmpegSha256 = "1326DDE4C84FF1F96FE6B8916C5BED29E163E9B5DCCF995F6F3DB069D143EC5E"
 $Ffmpeg = Join-Path $PSScriptRoot "ffmpeg.exe"
 Set-Location -LiteralPath $PSScriptRoot
 
@@ -35,7 +35,7 @@ Invoke-Gate { & $Python (Join-Path $PSScriptRoot 'tools\build_vulkan.py') } 'Vul
 # a new Vulkan build is needed: produce it by hand, upload it to the release,
 # and update runtime.json.
 if (-not $CpuOnly) {
-    # Standard deliveries include CUDA libraries; the driver stays external.
+    # Check the pinned local CUDA dependencies. The installer carries download pins.
     Invoke-Gate { & $Python -m pip install -r (Join-Path $PSScriptRoot 'requirements-cuda.txt') } 'CUDA runtime installation failed.'
     Invoke-Gate { & $Python -c "import cuda_runtime; missing = cuda_runtime.missing_libraries(); assert not missing, missing" } 'CUDA runtime DLL verification failed.'
 }
@@ -73,9 +73,6 @@ if (Test-Path -LiteralPath $PyInstallerWork) {
 Invoke-Gate { & $Python (Join-Path $PSScriptRoot "tools\build_brand_assets.py") } "Brand asset generation failed."
 Invoke-Gate { & $Python (Join-Path $PSScriptRoot "tools\fetch_ema_models.py") } "TTS model vendoring failed."
 Invoke-Gate { & $Python (Join-Path $PSScriptRoot "tools\build_update_helper.py") } "Update supervisor build failed."
-if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot "tools\vendor\cuda-manifest.json"))) {
-    Invoke-Gate { & $Python (Join-Path $PSScriptRoot "tools\build_cuda_libs.py") } "CUDA libs packaging failed."
-}
 Invoke-Gate { & $Python -m PyInstaller --clean --noconfirm --workpath $PyInstallerWork `
     (Join-Path $PSScriptRoot "wordarc.spec") }
 

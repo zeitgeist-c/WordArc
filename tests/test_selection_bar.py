@@ -49,7 +49,9 @@ class FakeControl:
 
     def __init__(self, pid=1234, password=False, pattern=None, parent=None,
                  bounds=None, hwnd=777, children=(), fail_password=False,
-                 raise_pattern=False):
+                 raise_pattern=False, control_type=50030):
+        self.ControlType = control_type
+        self.IsOffscreen = False
         self._pid = pid
         self._password = password
         self._pattern = pattern
@@ -249,6 +251,38 @@ class TestSelectionReader(unittest.TestCase):
         found = selection_bar.read_selection(_focused(gate))
         self.assertIsNotNone(found)
         self.assertEqual(found.text, "pane text")
+
+    def test_empty_focused_editor_does_not_find_a_sibling_selection(self):
+        sibling = FakeControl(pattern=FakePattern([
+            FakeRange("old selection", [FakeRect(10, 10, 100, 30)]),
+        ]))
+        top = FakeControl(children=[sibling])
+        editor = FakeControl(pattern=FakePattern([]))
+        editor.GetTopLevelControl = lambda: top
+        self.assertIsNone(selection_bar.read_selection(_focused(editor)))
+
+    def test_window_scan_ignores_offscreen_document(self):
+        document = FakeControl(pattern=FakePattern([
+            FakeRange("hidden text", [FakeRect(10, 10, 100, 30)]),
+        ]))
+        document.IsOffscreen = True
+        top = FakeControl(children=[document])
+        focused = FakeControl()
+        focused.GetTopLevelControl = lambda: top
+        self.assertIsNone(selection_bar.read_selection(_focused(focused)))
+
+    def test_window_scan_ignores_unfocused_edit_field(self):
+        editor = FakeControl(control_type=50004, pattern=FakePattern([
+            FakeRange("inactive editor", [FakeRect(10, 10, 100, 30)]),
+        ]))
+        document = FakeControl(pattern=FakePattern([
+            FakeRange("active document", [FakeRect(10, 50, 100, 70)]),
+        ]))
+        top = FakeControl(children=[editor, document])
+        focused = FakeControl()
+        focused.GetTopLevelControl = lambda: top
+        found = selection_bar.read_selection(_focused(focused))
+        self.assertEqual(found.text, "active document")
 
     def test_window_scan_skips_password_fields(self):
         secret = FakeControl(
@@ -594,6 +628,36 @@ class TestSelectionController(unittest.TestCase):
         controller._on_polled(_sel("merhaba"))
         controller._on_polled(None)
         self.assertFalse(controller.bar.isVisible())
+
+    def test_escape_keeps_the_same_selection_dismissed(self):
+        controller = self._controller()
+        controller.set_enabled(True)
+        selection = _sel("selected text")
+        controller._on_polled(selection)
+        controller.bar.hide_bar()  # Escape takes this path.
+        controller._on_polled(selection)
+        self.assertFalse(controller.bar.isVisible())
+        controller._on_polled(_sel("new selection"))
+        self.assertTrue(controller.bar.isVisible())
+
+    def test_poll_result_from_previous_window_is_discarded(self):
+        controller = self._controller()
+        controller.set_enabled(True)
+        with mock.patch.object(selection_bar, "_foreground_window", return_value=888):
+            controller._on_poll_finished(_sel(hwnd=777), 777)
+        self.assertFalse(controller.bar.isVisible())
+
+    def test_poll_waits_to_show_new_selection_until_mouse_release(self):
+        controller = self._controller()
+        controller.set_enabled(True)
+        selection = _sel()
+        with mock.patch.object(selection_bar, "_foreground_window", return_value=777), \
+             mock.patch.object(selection_bar, "_selection_button_down",
+                               side_effect=[True, False]):
+            controller._on_poll_finished(selection, 777)
+            self.assertFalse(controller.bar.isVisible())
+            controller._on_poll_finished(selection, 777)
+        self.assertTrue(controller.bar.isVisible())
 
     def test_copy_verifies_then_writes(self):
         from PyQt6.QtWidgets import QApplication as QA

@@ -146,7 +146,7 @@ Capture and reuse what is on screen.
 - `Record area as video` — select a region and jump straight into custom-area screen recording.
 - `Convert to audio and read` — OCR the capture and speak the text.
 - `Capture this screen`, `Capture active window`, and **Specific screen or window** (`Target type`: `Open window` or `Screen`, `Reload`, `Capture selected`).
-- **Capture shortcut** field — the global capture hotkey.
+- **Save all screens shortcut** (`Alt+Pause` by default) combines all displays into one image, saves it to the screenshot folder, and copies it to the clipboard. The tray menu also offers `Save all screens instantly`.
 - `Screenshot settings` opens the drawer for **Save folder** and **Image format** (`PNG`, `JPEG`, `JPEG XL (.jxl)`).
 
 Captures stay local. Nothing is uploaded for the read-aloud path — the OCR runs on your machine.
@@ -172,7 +172,9 @@ Five shared sections under **Settings** (tool-specific options live in each tool
 
 ![API keys](./docs/screenshots/09-api-keys.png)
 
-**Shortcuts** — unified summary of active global shortcuts across tools with one-click `Edit` jumps to each tool's drawer.
+**Shortcuts** — edit global shortcuts directly in the grouped list or in each tool's settings. Both fields update together. Click `Save` to apply the changes.
+
+![Global shortcuts in WordArc settings](./docs/screenshots/13-shortcuts.png)
 
 **Application** — theme, interface language (13 languages, English default), startup behaviour, tray behaviour, break reminder, and the text selection bar.
 

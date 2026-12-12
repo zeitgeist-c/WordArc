@@ -1,5 +1,5 @@
 {
-  "_note": "Build pins for the on-demand CUDA runtime. The DLLs themselves are NOT in the frozen package; cuda_libs.py fetches WordArc-CudaLibs.zip from this tag on first GPU use. Bump the tag (and upload a fresh zip) only when these wheels change.",
+  "_note": "On-demand CUDA runtime for 64-bit Windows. The tag identifies the local runtime directory. The pinned downloads are NVIDIA's published wheels on PyPI.",
   "tag": "cuda-libs-v1",
   "file": "WordArc-CudaLibs.zip",
   "wheels": {
@@ -7,5 +7,27 @@
     "nvidia-cuda-runtime-cu12": "12.9.79",
     "nvidia-cuda-nvrtc-cu12": "12.9.86",
     "nvidia-cudnn-cu12": "9.27.0.42"
+  },
+  "archives": {
+    "nvidia-cublas-cu12": {
+      "url": "https://files.pythonhosted.org/packages/20/e2/fc9a0e985249d873150276d5afb02e39a66817fedbf1a385724393e505ed/nvidia_cublas_cu12-12.9.2.10-py3-none-win_amd64.whl",
+      "sha256": "623f43027d40d44ceadf0043f002bd25cf353e8f13ce90b9a87057019f560661",
+      "size": 553162896
+    },
+    "nvidia-cuda-runtime-cu12": {
+      "url": "https://files.pythonhosted.org/packages/59/df/e7c3a360be4f7b93cee39271b792669baeb3846c58a4df6dfcf187a7ffab/nvidia_cuda_runtime_cu12-12.9.79-py3-none-win_amd64.whl",
+      "sha256": "8e018af8fa02363876860388bd10ccb89eb9ab8fb0aa749aaf58430a9f7c4891",
+      "size": 3591604
+    },
+    "nvidia-cuda-nvrtc-cu12": {
+      "url": "https://files.pythonhosted.org/packages/52/de/823919be3b9d0ccbf1f784035423c5f18f4267fb0123558d58b813c6ec86/nvidia_cuda_nvrtc_cu12-12.9.86-py3-none-win_amd64.whl",
+      "sha256": "72972ebdcf504d69462d3bcd67e7b81edd25d0fb85a2c46d3ea3517666636349",
+      "size": 76408187
+    },
+    "nvidia-cudnn-cu12": {
+      "url": "https://files.pythonhosted.org/packages/aa/38/f856579877f7c1c5066e61182e7de7bc27bf35a78c8d1b0fa592e6985bc4/nvidia_cudnn_cu12-9.27.0.42-py3-none-win_amd64.whl",
+      "sha256": "06e9b0026f3bad97d2b58666330fabec04fe1672f776661ecb0ce0029c27f142",
+      "size": 743068852
+    }
   }
 }

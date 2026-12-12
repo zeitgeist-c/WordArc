@@ -89,19 +89,19 @@ def main():
                   if name.replace('\\', '/').startswith('nvidia/')]
         assert not nvidia, f'CUDA runtime must be on-demand: {nvidia[:3]}'
         assert 'models/cuda/cuda-libs.json' in toc_slashes, 'missing cuda pins'
-        assert 'models/cuda/cuda-manifest.json' in toc_slashes, 'missing cuda manifest'
-        import json as _json
-        def _data(name):
-            key = next((entry for entry in reader.toc
-                        if entry.replace('\\', '/') == name), None)
-            assert key is not None, f'missing {name}'
-            return key
-        manifest = _json.loads(reader.extract(_data('models/cuda/cuda-manifest.json')))
-        source_pins = _json.loads((root / 'assets' / 'cuda' / 'cuda-libs.json').read_text())
-        assert 'models/cuda/cuda-libs.json' in toc_slashes, 'missing cuda pins'
-        assert manifest['tag'] == source_pins['tag'], 'cuda manifest tag drifted'
-        assert manifest['wheels'] == source_pins['wheels'], 'cuda manifest wheels drifted'
-        assert len(manifest.get('sha256', '')) == 64, 'cuda manifest has no sha256'
+        key = next(name for name in reader.toc
+                   if name.replace('\\', '/') == 'models/cuda/cuda-libs.json')
+        source_pins = (root / 'assets' / 'cuda' / 'cuda-libs.json').read_bytes()
+        assert reader.extract(key) == source_pins, 'outdated cuda download pins'
+        pins = json.loads(source_pins)
+        assert set(pins['archives']) == set(pins['wheels']), 'incomplete cuda download pins'
+        for name, archive in pins['archives'].items():
+            from urllib.parse import urlsplit
+            url = urlsplit(archive['url'])
+            wheel = f"{name.replace('-', '_')}-{pins['wheels'][name]}-py3-none-win_amd64.whl"
+            assert url.scheme == 'https' and url.netloc == 'files.pythonhosted.org'
+            assert url.path.endswith('/' + wheel), f'wrong Windows wheel for {name}'
+            assert len(bytes.fromhex(archive['sha256'])) == 32 and archive['size'] > 0
         bundled = {Path(name.replace('\\', '/')).name.lower() for name in reader.toc}
         missing = {name.lower() for name in cuda_runtime.LIBRARIES} - bundled
         assert missing == {name.lower() for name in cuda_runtime.LIBRARIES}, \

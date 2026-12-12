@@ -31,7 +31,6 @@ datas = [('ffmpeg.exe', '.'), ('assets/brand', 'assets/brand'),
          # tools/build_cuda_libs.py verifies the venv wheels and vendors the
          # hash manifest; the zip is uploaded to the cuda-libs release tag.
          ('assets/cuda/cuda-libs.json', 'models/cuda'),
-         ('tools/vendor/cuda-manifest.json', 'models/cuda'),
          # RapidOCR reads config.yaml/default_models.yaml and its .onnx models
          # from package data at runtime; import analysis cannot see them.
          *collect_data_files('rapidocr'),

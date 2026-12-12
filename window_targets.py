@@ -143,6 +143,21 @@ def get_window_rect(hwnd: int) -> QRect | None:
         return None
 
 
+def visible_window_rect(hwnd: int) -> QRect | None:
+    """Get the rectangle of a visible window that can be captured by handle."""
+    if sys.platform != "win32" or not hwnd:
+        return None
+    try:
+        ctypes, wintypes, user32, _kernel32, dwmapi = _win32_apis()
+        handle = wintypes.HWND(hwnd)
+        if (not user32.IsWindowVisible(handle) or user32.IsIconic(handle)
+                or _is_cloaked(hwnd, dwmapi, ctypes, wintypes)):
+            return None
+    except Exception:
+        return None
+    return get_window_rect(hwnd)
+
+
 def _process_name_for_pid(pid: int) -> str:
     if sys.platform != "win32" or not pid:
         return ""
@@ -375,36 +390,52 @@ def focus_window(hwnd: int) -> bool:
             return False
         if user32.IsIconic(hw):
             user32.ShowWindow(hw, _SW_RESTORE)
-        user32.SetForegroundWindow(hw)
-        return True
+        return bool(user32.SetForegroundWindow(hw)
+                    or user32.GetForegroundWindow() == hwnd)
     except Exception:
         return False
 
 
 def focus_browser_tab(hwnd: int, tab_title: str = "") -> QRect | None:
-    """Bring the browser window to front, activate the tab if named, and return rect."""
+    """Return the window rectangle after verifying the requested tab."""
     if not focus_window(hwnd):
         return None
-    if tab_title:
-        try:
-            import uiautomation as auto
-            with auto.UIAutomationInitializerInThread():
-                root = auto.ControlFromHandle(hwnd)
-                if root is not None:
-                    queue = [root]
-                    visited = 0
-                    while queue and visited < 300:
-                        node = queue.pop(0)
-                        visited += 1
-                        try:
-                            if node.ControlTypeName == "TabItemControl" and (node.Name or "").strip() == tab_title:
-                                pat = node.GetSelectionItemPattern()
-                                if pat is not None:
-                                    pat.Select()
-                                break
-                            queue.extend(node.GetChildren() or [])
-                        except Exception:
-                            pass
-        except Exception:
-            pass
-    return get_window_rect(hwnd)
+    if not tab_title or _activate_named_tab(hwnd, tab_title):
+        return get_window_rect(hwnd)
+    # The picker offers the current browser window by its full window title
+    # when UI Automation cannot enumerate its individual tabs.
+    for window in list_windows():
+        if window.hwnd == hwnd and window.is_browser and window.title == tab_title:
+            return window.rect
+    return None
+
+
+def _activate_named_tab(hwnd, title):
+    try:
+        import uiautomation as auto
+        from collections import deque
+
+        with auto.UIAutomationInitializerInThread():
+            root = auto.ControlFromHandle(hwnd)
+            queue = deque([root] if root is not None else [])
+            match = None
+            for _ in range(300):
+                if not queue:
+                    break
+                node = queue.popleft()
+                if node.ControlTypeName == "TabItemControl":
+                    if (node.Name or "").strip() == title:
+                        if match is not None:
+                            return False
+                        match = node
+                    continue
+                queue.extend(node.GetChildren() or [])
+            if match is not None:
+                pattern = match.GetSelectionItemPattern()
+                if pattern is not None:
+                    if not pattern.IsSelected:
+                        pattern.Select()
+                    return bool(pattern.IsSelected)
+    except Exception as exc:
+        _log.debug("Browser tab activation failed: %s", type(exc).__name__)
+    return False

@@ -41,6 +41,7 @@ _IS_PASSWORD = 30019
 _PROCESS_ID = 30002
 # UIA_TextPatternId: the pattern a readable, selectable text surface offers.
 _TEXT_PATTERN_ID = 10014
+_DOCUMENT_CONTROL_TYPE = 50030
 
 # Our own process: never offer the bar on our own windows.
 _own_pid = os.getpid()
@@ -134,6 +135,29 @@ def _cursor_pos() -> QPoint | None:
         return QPoint(point.x, point.y)
     except Exception:
         return None
+
+
+def _foreground_window() -> int:
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        get_window = ctypes.windll.user32.GetForegroundWindow
+        get_window.restype = wintypes.HWND
+        return int(get_window() or 0)
+    except Exception:
+        return 0
+
+
+def _selection_button_down() -> bool:
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        primary = 0x02 if user32.GetSystemMetrics(23) else 0x01
+        return bool(user32.GetAsyncKeyState(primary) & 0x8000)
+    except Exception:
+        return False
 
 
 def _caret_raw():
@@ -319,6 +343,7 @@ def read_selection(get_focused=None) -> Selection | None:
         return None
     if pid == _own_pid:
         return None
+    top = None
     try:
         top = focused.GetTopLevelControl()
         handle = top.NativeWindowHandle if top is not None else 0
@@ -326,6 +351,7 @@ def read_selection(get_focused=None) -> Selection | None:
     except Exception:
         hwnd = 0
     element = focused
+    pattern = None
     for level in range(12):
         if element is None:
             break
@@ -338,17 +364,11 @@ def read_selection(get_focused=None) -> Selection | None:
             element = element.GetParentControl()
         except Exception:
             element = None
-    else:
-        element = None
-        pattern = None
     if pattern is not None:
-        found = _read_ranges(pattern, int(pid or 0), hwnd)
-        if found is not None:
-            return found
-    # Same foreground window, different focus: the selection may live in a
-    # document the focused control's ancestors never reach (a toolbar button
-    # holds focus while text stays selected in the pane). Scan the window
-    # for the first non-empty, non-password selection instead of naming apps.
+        # An empty range in the focused text control is authoritative.
+        return _read_ranges(pattern, int(pid or 0), hwnd)
+    # A browser toolbar button can keep focus while a visible document
+    # holds the page selection. Other unfocused controls can hold old ranges.
     return _read_window_selection(top, int(pid or 0), hwnd)
 
 
@@ -384,7 +404,7 @@ def _safe_selection(pattern):
 
 
 def _read_window_selection(top, pid: int, hwnd: int) -> Selection | None:
-    """First non-empty selection anywhere in the focused window.
+    """Find a selection in a visible document of the focused window.
 
     Bounded walk (depth and node caps) so a huge tree cannot stall the
     poll worker. Password fields and unreadable elements are skipped,
@@ -407,11 +427,17 @@ def _read_window_selection(top, pid: int, hwnd: int) -> Selection | None:
             continue
         if _is_password(element, strict=False):
             continue
-        pattern = _text_pattern(element)
-        if pattern is not None:
-            found = _read_ranges(pattern, pid, hwnd)
-            if found is not None:
-                return found
+        try:
+            visible_document = (element.ControlType == _DOCUMENT_CONTROL_TYPE
+                                and not element.IsOffscreen)
+        except Exception:
+            visible_document = False
+        if visible_document:
+            pattern = _text_pattern(element)
+            if pattern is not None:
+                found = _read_ranges(pattern, pid, hwnd)
+                if found is not None:
+                    return found
         if depth < 12:
             try:
                 kids = list(element.GetChildren() or ())
@@ -875,7 +901,7 @@ class SelectionBarController(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(POLL_MS)
         self._timer.timeout.connect(self._poll)
-        self._polled.connect(self._on_polled)
+        self._polled.connect(self._on_poll_finished)
         self._settled.connect(self._on_settled)
         self._esc = None
 
@@ -902,12 +928,13 @@ class SelectionBarController(QObject):
 
     # ---- polling --------------------------------------------------------
 
-    _polled = pyqtSignal(object)
+    _polled = pyqtSignal(object, object)
 
     def _poll(self):
         if self._polling or self._working or not self._enabled:
             return
         self._polling = True
+        source_window = _foreground_window()
 
         def work():
             try:
@@ -915,12 +942,25 @@ class SelectionBarController(QObject):
             except Exception as exc:  # noqa: BLE001 - a hung app, skip it
                 log.warning("selection read failed: %s", exc)
                 found = None
-            finally:
-                self._polling = False
             # Cross-thread emit: Qt queues it onto the GUI thread.
-            self._polled.emit(found)
+            self._polled.emit(found, source_window)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _on_poll_finished(self, selection, source_window):
+        self._polling = False
+        if self._working:
+            return
+        foreground = _foreground_window()
+        if foreground and (source_window not in (0, foreground)
+                           or (selection is not None
+                               and selection.hwnd not in (0, foreground))):
+            self._on_polled(None)
+            return
+        if (selection is not None and not _match(self._current, selection)
+                and _selection_button_down()):
+            return
+        self._on_polled(selection)
 
     def _on_polled(self, selection):
         if not self._enabled:
@@ -967,6 +1007,8 @@ class SelectionBarController(QObject):
         return QRect(self._last_rect) if self._last_rect is not None else None
 
     def _on_bar_dismissed(self):
+        if self._current is not None:
+            self._consumed = self._current
         self._hide()
 
     def _on_copy(self, text):

@@ -98,6 +98,10 @@ def _gdigrab_region_input(x: int, y: int, width: int, height: int, fps: int, dra
     ]
 
 
+def _usable_region(rect: QRect | None) -> bool:
+    return rect is not None and rect.width() >= 2 and rect.height() >= 2
+
+
 def build_ffmpeg_commands(
     exe: str,
     mode: str,
@@ -184,19 +188,20 @@ def build_ffmpeg_commands(
                 "-i", f"hwnd=0x{int(hwnd):x}",
             ]
             return [[*common_head, *inp, "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", *v_codec, output_paths[0]]]
-        if region_rect is not None:
+        if _usable_region(region_rect):
             inp = _gdigrab_region_input(region_rect.x(), region_rect.y(), region_rect.width(), region_rect.height(), fps, draw_cursor)
             return [[*common_head, *inp, *v_codec, output_paths[0]]]
+        raise ValueError(t("No open windows found"))
 
     if mode in ("tab", "region"):
-        if region_rect is not None and region_rect.width() >= 2 and region_rect.height() >= 2:
+        if _usable_region(region_rect):
             inp = _gdigrab_region_input(
                 region_rect.x(), region_rect.y(),
                 region_rect.width(), region_rect.height(),
                 fps, draw_cursor,
             )
             return [[*common_head, *inp, *v_codec, output_paths[0]]]
-        if hwnd:
+        if mode == "tab" and hwnd:
             inp = [
                 "-f", "gdigrab",
                 "-framerate", str(fps),
@@ -204,6 +209,8 @@ def build_ffmpeg_commands(
                 "-i", f"hwnd=0x{int(hwnd):x}",
             ]
             return [[*common_head, *inp, "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", *v_codec, output_paths[0]]]
+        raise ValueError(t("No browser tabs found") if mode == "tab"
+                         else t("No area selected yet."))
 
     inp = ["-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1" if draw_cursor else "0", "-i", "desktop"]
     return [[*common_head, *inp, "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", *v_codec, output_paths[0]]]
@@ -268,20 +275,19 @@ def _finalize_stream(
             raise OSError((proc.stderr or proc.stdout or f"concat exited {proc.returncode}").strip())
 
     if audio_wav and os.path.isfile(audio_wav) and os.path.getsize(audio_wav) > 44:
+        muxed = os.path.join(workdir, f"muxed.{output_format}")
         cmd = [
             exe, "-y", "-hide_banner", "-loglevel", "error",
             "-i", merged_video, "-i", audio_wav,
             "-c:v", "copy", *audio_codec_args(output_format),
-            "-shortest", dest_path,
+            # Pad shorter audio so the video sets the final duration.
+            "-af", "apad", "-shortest", muxed,
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, creationflags=creationflags)
-        if proc.returncode != 0 or not os.path.isfile(dest_path):
-            _log.warning("video/audio mux failed (%s); keeping video track only", proc.stderr)
-            shutil.copy2(merged_video, dest_path)
-    else:
-        if os.path.abspath(merged_video) != os.path.abspath(dest_path):
-            shutil.move(merged_video, dest_path)
-    return dest_path
+        if proc.returncode != 0 or not os.path.isfile(muxed) or not os.path.getsize(muxed):
+            raise OSError((proc.stderr or proc.stdout or t("Screen recording stopped unexpectedly.")).strip())
+        return audio_recorder.publish_recording(muxed, dest_path)
+    return audio_recorder.publish_recording(merged_video, dest_path)
 
 
 class ScreenRecorder(QObject):
@@ -302,8 +308,7 @@ class ScreenRecorder(QObject):
         self._dest_paths: list[str] = []
         self._audio_rec: audio_recorder.AudioRecorder | None = None
         self._audio_wav: str = ""
-        self._audio_finished_evt = threading.Event()
-        self._audio_finished_evt.set()
+        self._finalizer: threading.Thread | None = None
         self._params: dict = {}
         self._segment_idx = 0
         self._elapsed_base = 0.0
@@ -311,7 +316,6 @@ class ScreenRecorder(QObject):
         self._ticker = QTimer(self)
         self._ticker.setInterval(250)
         self._ticker.timeout.connect(self._tick)
-        self._lock = threading.Lock()
 
     @property
     def state(self) -> str:
@@ -338,13 +342,13 @@ class ScreenRecorder(QObject):
         if self._state == "recording":
             self.elapsed.emit(self.elapsed_seconds())
             for proc in list(self._procs):
-                if proc.poll() is not None and proc.returncode != 0:
+                if proc.poll() is not None:
                     err = ""
                     try:
                         err = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
                     except Exception:
                         pass
-                    self._abort_on_error(err or t("Screen recording stopped unexpectedly."))
+                    self._begin_finalize(err or t("Screen recording stopped unexpectedly."))
                     return
 
     def start(
@@ -383,23 +387,45 @@ class ScreenRecorder(QObject):
         dual_layout = dual_layout if dual_layout in DUAL_LAYOUTS else "side_by_side"
         monitors = monitors if monitors is not None else window_targets.list_monitors()
 
-        if mode == "window" and hwnd:
+        if mode == "window":
+            if not hwnd:
+                self.failed.emit(t("No open windows found"))
+                return False
             window_targets.focus_window(hwnd)
-            if region_rect is None:
-                region_rect = window_targets.get_window_rect(hwnd)
-        elif mode == "tab" and hwnd:
-            rect = window_targets.focus_browser_tab(hwnd, tab_title)
-            if crop_tab and region_rect is None:
-                # Re-query tab viewport if not supplied directly.
-                for tab in window_targets.list_browser_tabs():
-                    if tab.hwnd == hwnd and (not tab_title or tab.tab_title == tab_title):
-                        region_rect = tab.viewport_rect
-                        break
-            if region_rect is None:
-                region_rect = rect
+            if not _usable_region(window_targets.visible_window_rect(hwnd)):
+                self.failed.emit(t("Selected window is no longer visible."))
+                return False
+        elif mode == "tab":
+            if not hwnd:
+                self.failed.emit(t("No browser tabs found"))
+                return False
+            window_rect = window_targets.focus_browser_tab(hwnd, tab_title)
+            if not _usable_region(window_rect):
+                self.failed.emit(t("Selected window is no longer visible."))
+                return False
+            if crop_tab:
+                # The browser may have moved since the target list was built.
+                region_rect = next((tab.viewport_rect for tab in window_targets.list_browser_tabs()
+                                    if tab.hwnd == hwnd and tab.is_selected
+                                    and (not tab_title or tab.tab_title == tab_title)), None)
+                if region_rect is not None:
+                    region_rect = region_rect.intersected(window_rect)
+                if not _usable_region(region_rect):
+                    self.failed.emit(t("No area selected yet."))
+                    return False
+            else:
+                region_rect = None
+        elif mode == "region" and not _usable_region(region_rect):
+            self.failed.emit(t("No area selected yet."))
+            return False
 
-        folder = pathlib.Path(output_dir) if output_dir else default_video_dir()
-        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            folder = pathlib.Path(output_dir).expanduser().resolve() if output_dir else default_video_dir()
+            folder.mkdir(parents=True, exist_ok=True)
+            self._workdir = tempfile.mkdtemp(prefix="wordarc-vid-", dir=str(folder))
+        except OSError as exc:
+            self.failed.emit(t("Could not start screen recording: {error}", error=exc))
+            return False
         stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         mode_tag = {
             "screen": "screen",
@@ -419,7 +445,6 @@ class ScreenRecorder(QObject):
             self._dest_paths = [str(folder / f"video_{stamp}_{mode_tag}.{fmt}")]
             self._segments_by_stream = [[]]
 
-        self._workdir = tempfile.mkdtemp(prefix="wordarc-vid-", dir=str(folder))
         self._segment_idx = 0
         self._elapsed_base = 0.0
         self._params = {
@@ -439,12 +464,10 @@ class ScreenRecorder(QObject):
         # Companion audio recording
         self._audio_rec = None
         self._audio_wav = ""
-        self._audio_finished_evt.set()
         if include_mic or include_system:
             src = "both" if (include_mic and include_system) else ("mic" if include_mic else "system")
             audio_dest = os.path.join(self._workdir, "audio.wav")
             rec = audio_recorder.AudioRecorder()
-            self._audio_finished_evt.clear()
             rec.stopped.connect(self._on_audio_stopped, Qt.ConnectionType.DirectConnection)
             rec.failed.connect(self._on_audio_failed, Qt.ConnectionType.DirectConnection)
             if rec.start(
@@ -458,10 +481,12 @@ class ScreenRecorder(QObject):
                 self._audio_rec = rec
                 self._audio_wav = audio_dest
             else:
-                self._audio_finished_evt.set()
                 _log.warning("screen recorder companion audio unavailable; continuing with video only")
 
         if not self._launch_segment():
+            if self._audio_rec is not None:
+                self._audio_rec.cancel()
+                self._audio_rec = None
             self._cleanup_workdir()
             return False
 
@@ -473,11 +498,9 @@ class ScreenRecorder(QObject):
 
     def _on_audio_stopped(self, path: str, _dur: float) -> None:
         self._audio_wav = path
-        self._audio_finished_evt.set()
 
     def _on_audio_failed(self, msg: str) -> None:
         _log.warning("screen recorder audio failed: %s", msg)
-        self._audio_finished_evt.set()
 
     def _launch_segment(self) -> bool:
         p = self._params
@@ -536,8 +559,6 @@ class ScreenRecorder(QObject):
         except Exception as exc:
             for proc in procs:
                 _stop_ffmpeg_process(proc, timeout=1.0)
-            if self._audio_rec is not None:
-                self._audio_rec.cancel()
             self.failed.emit(t("Could not start screen recording: {error}", error=exc))
             return False
 
@@ -564,6 +585,7 @@ class ScreenRecorder(QObject):
         if self._state != "paused":
             return
         if not self._launch_segment():
+            self._begin_finalize()
             return
         if self._audio_rec is not None:
             self._audio_rec.resume()
@@ -579,7 +601,7 @@ class ScreenRecorder(QObject):
             self.pause()
 
     def cancel(self) -> None:
-        if self._state == "idle":
+        if not self.active:
             return
         self._ticker.stop()
         procs, self._procs = self._procs, []
@@ -591,37 +613,47 @@ class ScreenRecorder(QObject):
         self._cleanup_workdir()
         self._set_state("idle")
 
-    def _abort_on_error(self, message: str) -> None:
-        self.cancel()
-        self.failed.emit(message)
+    def stop(self, *, wait: bool = False) -> None:
+        self._begin_finalize()
+        finalizer = self._finalizer
+        if wait and finalizer is not None:
+            finalizer.join(timeout=15.0)
+            if finalizer.is_alive():
+                _log.warning("Screen recording still saving on exit. Recovery folder: %s", self._workdir)
 
-    def stop(self) -> None:
-        if self._state not in ("recording", "paused"):
+    def _begin_finalize(self, interruption: str = "") -> None:
+        if not self.active:
             return
         total_dur = self.elapsed_seconds()
         self._ticker.stop()
         self._set_state("saving")
         procs, self._procs = self._procs, []
         audio_rec, self._audio_rec = self._audio_rec, None
-        threading.Thread(
+        if audio_rec is not None:
+            # AudioRecorder owns Qt timers on this thread. The worker only waits.
+            audio_rec.stop()
+        self._finalizer = threading.Thread(
             target=self._finalize_async,
-            args=(procs, audio_rec, total_dur),
+            args=(procs, audio_rec, total_dur, interruption),
             daemon=True,
             name="wordarc-vid-finalize",
-        ).start()
+        )
+        self._finalizer.start()
 
     def _finalize_async(
         self,
         procs: list[subprocess.Popen],
         audio_rec: audio_recorder.AudioRecorder | None,
         duration: float,
+        interruption: str,
     ) -> None:
         try:
             for proc in procs:
                 _stop_ffmpeg_process(proc)
-            if audio_rec is not None:
-                audio_rec.stop(wait=True)
-                self._audio_finished_evt.wait(timeout=10.0)
+            if audio_rec is not None and not audio_rec.wait_for_stop(timeout=10.0):
+                raise OSError(t("Screen recording stopped unexpectedly."))
+            if interruption:
+                raise OSError(interruption)
             audio_wav = self._audio_wav if (self._audio_wav and os.path.isfile(self._audio_wav)) else None
             exe = self._params["exe"]
             fmt = self._params["output_format"]
@@ -630,14 +662,35 @@ class ScreenRecorder(QObject):
                 dest = self._dest_paths[idx]
                 out = _finalize_stream(exe, segs, audio_wav, dest, fmt, self._workdir)
                 saved.append(out)
+        except Exception as exc:
+            message = str(exc)
+            recovery_path = self._keep_failed_workdir()
+            if recovery_path:
+                message = f"{message}\n{t('Saved: {path}', path=recovery_path)}"
+            _log.warning("screen recording finalize failed: %s", message)
+            self._set_state("idle")
+            self.failed.emit(message)
+        else:
+            self._cleanup_workdir()
             self._set_state("idle")
             self.stopped.emit(saved, duration)
-        except Exception as exc:
-            _log.warning("screen recording finalize failed: %s", exc)
-            self._set_state("idle")
-            self.failed.emit(str(exc))
-        finally:
-            self._cleanup_workdir()
+
+    def _keep_failed_workdir(self) -> str:
+        workdir = self._workdir
+        if not workdir:
+            return ""
+        try:
+            has_capture = any(file.is_file() and file.stat().st_size > 0
+                              for file in pathlib.Path(workdir).iterdir()
+                              if file.suffix in (".mp4", ".mkv", ".webm", ".wav"))
+        except OSError:
+            # Preserve files if their metadata cannot be checked safely.
+            has_capture = True
+        if has_capture:
+            self._workdir = ""
+            return workdir
+        self._cleanup_workdir()
+        return ""
 
     def _cleanup_workdir(self) -> None:
         wd, self._workdir = self._workdir, ""

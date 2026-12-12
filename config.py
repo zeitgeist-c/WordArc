@@ -2,6 +2,7 @@ r"""Settings storage in %APPDATA%\WordArc\config.json"""
 
 import copy
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -538,6 +539,7 @@ DEFAULTS = {
     "filter_hallucinations": True,
     "shortcut": "Ctrl+Space",
     "screenshot_shortcut": "Ctrl+Alt+S",
+    "all_screens_shortcut": "Alt+Pause",  # instant save of every display
     "screenshot_directory": "",
     "screenshot_format": "PNG",
     "selection_bar_enabled": False,  # text-selection toolbar; off by default
@@ -800,6 +802,17 @@ class Config:
                 self.data["tts_shortcut"] = ""
             if self.data.get("tts_stop_shortcut") == "Ctrl+Shift+X":
                 self.data["tts_stop_shortcut"] = ""
+        if stored and "all_screens_shortcut" not in stored and os.name == "nt":
+            from hotkey import parse_shortcut
+
+            # A newly introduced default must not claim an existing binding.
+            capture_default = parse_shortcut(self.data["all_screens_shortcut"])
+            existing_keys = ("shortcut", "meeting_shortcut", "tts_shortcut",
+                             "tts_stop_shortcut", "screenshot_shortcut",
+                             "audio_record_shortcut", "screen_record_shortcut")
+            if any(parse_shortcut(self.data[key]) == capture_default
+                   for key in existing_keys):
+                self.data["all_screens_shortcut"] = ""
         self.data["config_schema"] = CONFIG_SCHEMA
 
     def _migrate_plaintext_secret(self):
@@ -1272,14 +1285,19 @@ def rescue_recording(src, tag="live"):
             return None
         RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
         stem = time.strftime("%Y%m%d-%H%M%S")
-        for suffix in ("", "-2", "-3", "-4", "-5"):
+        for index in itertools.count(1):
+            suffix = "" if index == 1 else f"-{index}"
             dest = RECORDINGS_DIR / f"{stem}-{tag}{suffix}.wav"
-            if not dest.exists():
-                break
-        else:
-            dest = RECORDINGS_DIR / f"{stem}-{tag}-{os.getpid()}.wav"
-        shutil.move(str(src), str(dest))
-        return str(dest)
+            try:
+                dest.touch(exist_ok=False)
+            except FileExistsError:
+                continue
+            try:
+                shutil.move(str(src), str(dest))
+            except OSError:
+                dest.unlink(missing_ok=True)
+                raise
+            return str(dest)
     except (OSError, TypeError, ValueError):
         return None
 

@@ -18,9 +18,12 @@ import json
 import logging
 import re
 import subprocess
+import tempfile
 import threading
 import unicodedata
 import wave
+from itertools import count
+from pathlib import Path
 
 import numpy as np
 
@@ -356,8 +359,7 @@ class Engine:
 
 
 def save_wav(audio, path):
-    import pathlib
-    path = pathlib.Path(path)
+    path = Path(path)
     pcm = np.clip(audio, -1.0, 1.0)
     pcm = (pcm * 32767).astype(np.int16)
     with wave.open(str(path), "wb") as fh:
@@ -369,26 +371,36 @@ def save_wav(audio, path):
 
 
 def save_compressed(audio, path, fmt="opus"):
-    """WAV through the bundled ffmpeg: opus (~32k) or mp3 (128k)."""
-    import pathlib
-    import tempfile
-    path = pathlib.Path(path)
-    exe = ffmpeg_path.ffmpeg()
-    if fmt == "wav":
-        return save_wav(audio, path)
-    args = {"opus": ["-c:a", "libopus", "-b:a", "32k"],
-            "mp3": ["-c:a", "libmp3lame", "-b:a", "128k"]}[fmt]
-    with tempfile.TemporaryDirectory() as tmp:
-        wav = pathlib.Path(tmp) / "speech.wav"
-        save_wav(audio, wav)
-        cmd = [str(exe), "-y", "-i", str(wav), *args, str(path)]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0 or not path.is_file():
-        raise RuntimeError(t("Audio export failed: {error}",
-                             error=proc.stderr.strip().splitlines()[-1:]
-                             and proc.stderr.strip().splitlines()[-1]
-                             or fmt))
+    """Encode beside the destination and publish only a complete export."""
+    path = Path(path)
+    with tempfile.TemporaryDirectory(prefix="wordarc-speech-", dir=path.parent) as tmp:
+        output = Path(tmp) / f"speech.{fmt}"
+        if fmt == "wav":
+            save_wav(audio, output)
+        else:
+            args = {"opus": ["-c:a", "libopus", "-b:a", "32k"],
+                    "mp3": ["-c:a", "libmp3lame", "-b:a", "128k"]}[fmt]
+            wav = save_wav(audio, Path(tmp) / "input.wav")
+            cmd = [str(ffmpeg_path.ffmpeg()), "-y", "-i", str(wav), *args, str(output)]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            if proc.returncode != 0 or not output.is_file() or not output.stat().st_size:
+                errors = proc.stderr.strip().splitlines()
+                raise RuntimeError(t("Audio export failed: {error}",
+                                     error=errors[-1] if errors else fmt))
+        output.replace(path)
     return path
+
+
+def _reserve_audio_path(folder, stem, fmt):
+    """Reserve an unused batch filename without clobbering concurrent exports."""
+    for number in count(1):
+        name = stem if number == 1 else f"{stem}_{number}"
+        path = folder / f"{name}.{fmt}"
+        try:
+            path.touch(exist_ok=False)
+        except FileExistsError:
+            continue
+        return path
 
 
 # --- file reading (Speak tab: PDF/MD/TXT to speech) ---------------------------
@@ -584,14 +596,13 @@ try:
             self.finished.emit(str(path), self.last_seconds)
 
         def _convert_files(self, paths, out_dir, fmt, speed):
-            import pathlib
-            out_dir = pathlib.Path(out_dir)
+            out_dir = Path(out_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
             total = len(paths)
             for index, raw in enumerate(paths):
                 if self._stop.is_set():
                     raise InterruptedError(t("Reading stopped."))
-                path = pathlib.Path(raw)
+                path = Path(raw)
                 self._emit_progress(
                     t("Reading file {done} of {total}: {name}",
                       done=index + 1, total=total, name=path.name))
@@ -600,13 +611,17 @@ try:
                 except (OSError, ValueError) as exc:
                     self.failed.emit(f"{path.name}: {exc}")
                     continue
-                target = out_dir / f"{path.stem}.{fmt}"
                 audio = self.engine.synthesize(
                     text, speed, stop=self._stop,
                     progress=self._emit_progress)
                 if self._stop.is_set():
                     raise InterruptedError(t("Reading stopped."))
-                save_compressed(audio, target, fmt)
+                target = _reserve_audio_path(out_dir, path.stem, fmt)
+                try:
+                    save_compressed(audio, target, fmt)
+                except Exception:
+                    target.unlink(missing_ok=True)
+                    raise
                 self.finished.emit(str(target), len(audio) / SAMPLE_RATE)
 
 except ModuleNotFoundError:  # pragma: no cover - Qt unavailable in some tests

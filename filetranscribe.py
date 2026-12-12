@@ -5,7 +5,9 @@ chunks that stay under the API's size limit, then stitched back together with
 their timestamps shifted into place.
 """
 
+from collections import Counter, defaultdict, deque
 import contextlib
+from itertools import islice
 import ffmpeg_path
 import os
 import re
@@ -140,6 +142,7 @@ class FileTranscriber(QObject):
                 self.progress.emit(t("Cleaning up…"))
                 text = self._cleanup(client, text, timestamps)
 
+            self._check()
             if uses_cloud:
                 conf.record_api_success(client.active_slot, len(keys))
             self.finished.emit(text, segments)
@@ -215,11 +218,26 @@ def to_srt(text, segments):
         hours, minutes, secs = (int(g or 0) for g in match.groups())
         cues.append([hours * 3600 + minutes * 60 + secs, None, body])
 
-    timing = {}
-    for start, end, _ in segments:
-        timing.setdefault(int(start), (start, end))
+    timing = defaultdict(deque)
+    for start, end, body in segments:
+        timing[int(start)].append((start, end, " ".join(body.split())))
+    remaining = Counter(cue[0] for cue in cues)
     for cue in cues:
-        cue[0], cue[1] = timing.get(cue[0], (float(cue[0]), 0.0))
+        stamp = cue[0]
+        matches = timing[stamp]
+        # Cues in the same second use distinct source ranges in order. If a
+        # cue was removed, skip its source range when the surviving text matches.
+        if matches:
+            surplus = max(0, len(matches) - remaining[stamp])
+            body = " ".join(cue[2].split())
+            skip = next((index for index, source in enumerate(islice(matches, surplus + 1))
+                         if source[2] == body), 0)
+            for _ in range(skip):
+                matches.popleft()
+            cue[0], cue[1], _ = matches.popleft()
+        else:
+            cue[0], cue[1] = float(stamp), 0.0
+        remaining[stamp] -= 1
     for index, cue in enumerate(cues):
         following = cues[index + 1][0] if index + 1 < len(cues) else 0.0
         if following > cue[0]:

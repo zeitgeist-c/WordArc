@@ -256,6 +256,7 @@ class MeetingPipeline(QObject):
                 self._check()
                 self._say(t("Cleaning up…"))
                 transcript = self._cleanup(client, transcript)
+                self._check()
                 self._write(doc_path, "", transcript, entry)
 
             self._check()
@@ -268,6 +269,7 @@ class MeetingPipeline(QObject):
                 timeout=600,
                 allow_empty=True,
             )
+            self._check()
             title = self._write(doc_path, minutes, transcript, entry)
             cfg.update_meeting(base, status="done", error="", title=title,
                                model=self.conf["meeting_model"],

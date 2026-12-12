@@ -1,5 +1,10 @@
+from pathlib import Path
+import subprocess
+import sys
 import unittest
+
 import paste
+from tests.clipboard_roundtrip_win32 import UNAVAILABLE
 
 class TestVkeys(unittest.TestCase):
     def test_letter_v(self):
@@ -21,14 +26,22 @@ class TestSplitShortcut(unittest.TestCase):
         self.assertRaises(paste.PasteError, paste.press, "ctrl+")
 
 class TestClipboardRoundTrip(unittest.TestCase):
-    """Real clipboard round-trip; skipped on CI without a desktop."""
-    def test_read_write(self):
-        import sys
-        if not sys.platform.startswith("win"):
+    """Real clipboard round-trips on a noninteractive Windows station."""
+
+    def _run_clipboard_case(self, case):
+        if sys.platform != "win32":
             self.skipTest("Windows-only clipboard test")
-        paste.copy("hello dǬnya")
-        # read_clipboard returns UTF-8 bytes
-        self.assertEqual(paste.read_clipboard(), "hello dǬnya".encode("utf-8"))
+        result = subprocess.run(
+            [sys.executable, "-m", "tests.clipboard_roundtrip_win32", case],
+            cwd=Path(__file__).resolve().parents[1], capture_output=True,
+            text=True, errors="replace", timeout=20,
+        )
+        if result.returncode == UNAVAILABLE:
+            self.skipTest(result.stderr.strip())
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_read_write(self):
+        self._run_clipboard_case("unicode")
 
     def test_restored_raw_bytes_are_nul_terminated(self):
         """CF_UNICODETEXT must end in a NUL inside the allocation.
@@ -37,27 +50,7 @@ class TestClipboardRoundTrip(unittest.TestCase):
         only len(data) bytes, so the last two were uninitialised heap and the
         consuming application read past the end of the block.
         """
-        import ctypes
-        import sys
-        if not sys.platform.startswith("win"):
-            self.skipTest("Windows-only clipboard test")
-        raw = b"\xff\xfe\x41\x00\x42"
-        paste.copy_bytes(raw)
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
-        self.assertTrue(user32.OpenClipboard(0))
-        try:
-            handle = user32.GetClipboardData(paste.CF_UNICODETEXT)
-            self.assertTrue(handle)
-            ptr = kernel32.GlobalLock(handle)
-            self.assertTrue(ptr)
-            try:
-                block = ctypes.string_at(ptr, len(raw) + 2)
-            finally:
-                kernel32.GlobalUnlock(handle)
-        finally:
-            user32.CloseClipboard()
-        self.assertEqual(block, raw + b"\x00\x00")
+        self._run_clipboard_case("raw")
 
 if __name__ == "__main__":
     unittest.main()

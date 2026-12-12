@@ -98,6 +98,37 @@ class TestFiles(unittest.TestCase):
                 self.assertEqual(fh.getframerate(), 48000)
                 self.assertEqual(fh.getnframes(), 4800)
 
+    def test_failed_compression_preserves_existing_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "speech.mp3"
+            path.write_bytes(b"existing audio")
+
+            def encoder_failed(command, **_kwargs):
+                pathlib.Path(command[-1]).write_bytes(b"partial output")
+                return mock.Mock(returncode=1, stderr="encoding failed")
+
+            with mock.patch.object(tts_ema.subprocess, "run", encoder_failed), \
+                 mock.patch.object(tts_ema.ffmpeg_path, "ffmpeg", return_value="ffmpeg"):
+                with self.assertRaisesRegex(RuntimeError, "encoding failed"):
+                    tts_ema.save_compressed(np.zeros(80), path, "mp3")
+            self.assertEqual(path.read_bytes(), b"existing audio")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_batch_keeps_same_name_inputs_and_existing_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            sources = [root / "speech.txt", root / "speech.md"]
+            for src in sources:
+                src.write_text(src.suffix, encoding="utf-8")
+            destination = root / "speech.wav"
+            destination.write_bytes(b"existing audio")
+            engine = mock.Mock()
+            engine.synthesize.return_value = np.zeros(80)
+            worker = tts_ema.TtsWorker(engine)
+            worker._convert_files(sources, root, "wav", 1.0)
+            self.assertEqual(destination.read_bytes(), b"existing audio")
+            self.assertEqual(len(list(root.glob("*.wav"))), 3)
+
     def test_models_ready_needs_all_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

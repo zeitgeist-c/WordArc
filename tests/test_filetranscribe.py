@@ -23,6 +23,18 @@ class TestToSrt(unittest.TestCase):
     def test_to_srt_empty(self):
         self.assertEqual(filetranscribe.to_srt("", []), "")
 
+    def test_cues_with_same_second_keep_distinct_timings_after_cleanup(self):
+        text = "[00:01] First edited\n[00:01] Second edited\n"
+        segs = [(1.05, 1.30, "First"), (1.65, 1.90, "Second")]
+        srt = filetranscribe.to_srt(text, segs)
+        self.assertEqual(srt, "1\n00:00:01,050 --> 00:00:01,300\nFirst edited\n\n"
+                              "2\n00:00:01,650 --> 00:00:01,900\nSecond edited\n")
+
+    def test_deleted_cue_does_not_shift_surviving_same_second_cue(self):
+        segs = [(1.05, 1.30, "Removed"), (1.65, 1.90, "Kept")]
+        srt = filetranscribe.to_srt("[00:01] Kept\n", segs)
+        self.assertEqual(srt, "1\n00:00:01,650 --> 00:00:01,900\nKept\n")
+
 class TestSplitText(unittest.TestCase):
     def test_short_text_single_block(self):
         self.assertEqual(filetranscribe.split_text("short", False), ["short"])
@@ -106,6 +118,30 @@ class TestApiRotation(unittest.TestCase):
             worker._work("input.mp3", False, False)
         self.assertEqual(failures, ["ffmpeg not found"])
         self.assertEqual(finished, [])
+
+    def test_stop_while_last_chunk_returns_does_not_publish(self):
+        conf = self._rotation_conf()
+        worker = filetranscribe.FileTranscriber(conf)
+        finished, progress = [], []
+        worker.finished.connect(lambda *args: finished.append(args))
+        worker.progress.connect(progress.append)
+
+        def finish_chunk(*args, **kwargs):
+            worker.stop()
+            return [(0.0, 1.0, "late transcript")]
+
+        with mock.patch.object(filetranscribe, "_to_wav", return_value="audio.wav"), \
+             mock.patch.object(filetranscribe, "split_wav", return_value=[("audio.wav", 0.0)]), \
+             mock.patch.object(filetranscribe, "wav_duration", return_value=1.0), \
+             mock.patch.object(filetranscribe.localspeech, "transcribe_for",
+                               side_effect=finish_chunk), \
+             mock.patch.object(conf, "gemini_keys", return_value=["mock-key"]), \
+             mock.patch.object(conf, "record_api_success") as record:
+            worker._work("input.wav", False, False)
+
+        self.assertEqual(finished, [])
+        self.assertEqual(progress[-1], filetranscribe.t("Stopped."))
+        record.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

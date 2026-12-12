@@ -3,6 +3,7 @@
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import io
 import pathlib
 import tempfile
 import unittest
@@ -96,6 +97,149 @@ class TestScreenRecorder(unittest.TestCase):
         )
         self.assertIn("-video_size 300x200", " ".join(reg_cmds[0]))
 
+    def test_explicit_capture_mode_does_not_fall_back_to_desktop(self):
+        for mode in ("window", "tab", "region"):
+            with self.subTest(mode=mode):
+                with self.assertRaises(ValueError):
+                    screen_recorder.build_ffmpeg_commands(
+                        "ffmpeg", mode, ["out.mp4"], region_rect=QRect(0, 0, 1, 1),
+                    )
+
+    def test_start_rejects_closed_browser_before_using_cached_viewport(self):
+        recorder = screen_recorder.ScreenRecorder()
+        errors = []
+        recorder.failed.connect(errors.append)
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             mock.patch.object(screen_recorder.ffmpeg_path, "ffmpeg", return_value="ffmpeg"), \
+             mock.patch.object(screen_recorder.window_targets, "focus_browser_tab", return_value=None), \
+             mock.patch.object(recorder, "_launch_segment", return_value=False) as launch:
+            self.assertFalse(recorder.start(
+                mode="tab", hwnd=42, tab_title="Closed tab", monitors=[],
+                region_rect=QRect(10, 20, 301, 201), output_dir=tmpdir,
+            ))
+        launch.assert_not_called()
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(recorder.state, "idle")
+
+    @staticmethod
+    def _synchronous_thread(*, target, args, **_kwargs):
+        return mock.Mock(start=lambda: target(*args))
+
+    def _recording_with_completed_segment(self, root):
+        recorder = screen_recorder.ScreenRecorder()
+        workdir = root / "scratch"
+        workdir.mkdir()
+        segment = workdir / "seg_000_s0.mp4"
+        segment.write_bytes(b"partial footage")
+        recorder._workdir = str(workdir)
+        recorder._segments_by_stream = [[str(segment)]]
+        recorder._dest_paths = [str(root / "final.mp4")]
+        recorder._params = {"exe": "ffmpeg", "output_format": "mp4"}
+        recorder._set_state("recording")
+        return recorder, segment
+
+    def test_runtime_failure_keeps_prior_segments_and_reports_their_folder(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            recorder, segment = self._recording_with_completed_segment(pathlib.Path(tmpdir))
+            recorder._procs = [mock.Mock(returncode=1, stderr=io.BytesIO(b"capture failed"))]
+            errors = []
+            recorder.failed.connect(errors.append)
+            with mock.patch.object(screen_recorder.threading, "Thread", self._synchronous_thread):
+                recorder._tick()
+            self.assertEqual(recorder.state, "idle")
+            self.assertEqual(segment.read_bytes(), b"partial footage")
+            self.assertIn("capture failed", errors[0])
+            self.assertIn(str(segment.parent), errors[0])
+
+    def test_save_failure_keeps_segments_and_reports_their_folder(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            recorder, segment = self._recording_with_completed_segment(pathlib.Path(tmpdir))
+            errors = []
+            recorder.failed.connect(errors.append)
+            with mock.patch.object(screen_recorder.threading, "Thread", self._synchronous_thread), \
+                 mock.patch.object(screen_recorder, "_finalize_stream", side_effect=OSError("disk full")):
+                recorder.stop()
+            self.assertEqual(recorder.state, "idle")
+            self.assertEqual(segment.read_bytes(), b"partial footage")
+            self.assertIn("disk full", errors[0])
+            self.assertIn(str(segment.parent), errors[0])
+
+    def test_stop_wait_saves_video_without_overwriting_an_existing_capture(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            recorder, segment = self._recording_with_completed_segment(root)
+            destination = root / "final.mp4"
+            destination.write_bytes(b"previous capture")
+            recorder.stop(wait=True)
+            self.assertEqual(recorder.state, "idle")
+            self.assertEqual(destination.read_bytes(), b"previous capture")
+            self.assertEqual((root / "final_2.mp4").read_bytes(), b"partial footage")
+            self.assertFalse(segment.parent.exists())
+
+    def test_companion_audio_stops_on_calling_thread_before_video_waits(self):
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            recorder, _segment = self._recording_with_completed_segment(pathlib.Path(tmpdir))
+            sound = mock.Mock()
+            sequence = []
+            sound.stop.side_effect = lambda: sequence.append(("stop", threading.get_ident()))
+            sound.wait_for_stop.side_effect = lambda **_: sequence.append(
+                ("wait", threading.get_ident())) or True
+            recorder._audio_rec = sound
+            recorder.stop(wait=True)
+            self.assertEqual([event for event, _thread in sequence], ["stop", "wait"])
+            self.assertEqual(sequence[0][1], threading.get_ident())
+            self.assertNotEqual(sequence[1][1], threading.get_ident())
+
+    def test_failed_resume_still_saves_completed_video(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            recorder, _segment = self._recording_with_completed_segment(root)
+            recorder._set_state("paused")
+            with mock.patch.object(recorder, "_launch_segment", return_value=False):
+                recorder.resume()
+            recorder.stop(wait=True)
+            self.assertEqual(recorder.state, "idle")
+            self.assertEqual((root / "final.mp4").read_bytes(), b"partial footage")
+
+    def test_visible_window_capture_does_not_require_foreground_permission(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            recorder = screen_recorder.ScreenRecorder()
+            self.addCleanup(recorder.cancel)
+            with mock.patch.object(screen_recorder.ffmpeg_path, "ffmpeg", return_value="ffmpeg"), \
+                 mock.patch.object(screen_recorder.window_targets, "focus_window", return_value=False), \
+                 mock.patch.object(screen_recorder.window_targets, "visible_window_rect",
+                                   return_value=QRect(0, 0, 640, 480)), \
+                 mock.patch.object(recorder, "_launch_segment", return_value=True):
+                self.assertTrue(recorder.start(mode="window", hwnd=123, output_dir=tmpdir))
+            self.assertEqual(recorder._params["hwnd"], 123)
+
+    def test_audio_mux_failure_preserves_both_tracks_and_no_final_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            recorder, segment = self._recording_with_completed_segment(pathlib.Path(tmpdir))
+            wav = segment.parent / "audio.wav"
+            wav.write_bytes(b"0" * 100)
+            recorder._audio_wav = str(wav)
+            errors = []
+            recorder.failed.connect(errors.append)
+            with mock.patch.object(screen_recorder.threading, "Thread", self._synchronous_thread), \
+                 mock.patch.object(screen_recorder.subprocess, "run", return_value=mock.Mock(
+                     returncode=1, stderr="cannot mux audio", stdout="")):
+                recorder.stop()
+            self.assertEqual(segment.read_bytes(), b"partial footage")
+            self.assertEqual(wav.read_bytes(), b"0" * 100)
+            self.assertFalse((pathlib.Path(tmpdir) / "final.mp4").exists())
+            self.assertIn("cannot mux audio", errors[0])
+            self.assertIn(str(segment.parent), errors[0])
+
+    def test_explicit_cancel_discards_segments(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            recorder, segment = self._recording_with_completed_segment(pathlib.Path(tmpdir))
+            recorder.cancel()
+            self.assertEqual(recorder.state, "idle")
+            self.assertFalse(segment.parent.exists())
+
     def test_finalize_stream_concats_segments_and_muxes_audio(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = pathlib.Path(tmpdir)
@@ -123,6 +267,7 @@ class TestScreenRecorder(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertIn("-f concat", " ".join(calls[0]))
             self.assertIn("aac", calls[1])
+            self.assertIn("apad", calls[1])
 
     def test_screen_record_hud_formats_timer_pause_and_capture_exclusion(self):
         hud = screen_recorder.ScreenRecordHud()

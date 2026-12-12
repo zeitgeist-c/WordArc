@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import array
+import contextlib
 import logging
 import os
 import pathlib
@@ -60,12 +61,38 @@ def list_recordings(directory: str | os.PathLike | None = None) -> list[dict]:
     return rows
 
 
-def transcode_wav(wav_path: str, target_path: str, output_format: str) -> None:
+def publish_recording(source: str, target_path: str, overwrite: bool = False) -> str:
+    if overwrite:
+        os.replace(source, target_path)
+        return str(target_path)
+
+    target = pathlib.Path(target_path)
+    candidate = target
+    number = 2
+    while True:
+        try:
+            with candidate.open("xb"):
+                pass
+        except FileExistsError:
+            candidate = target.with_name(f"{target.stem}_{number}{target.suffix}")
+            number += 1
+        else:
+            break
+    try:
+        os.replace(source, candidate)
+    except OSError:
+        with contextlib.suppress(OSError):
+            candidate.unlink(missing_ok=True)
+        raise
+    return str(candidate)
+
+
+def transcode_wav(wav_path: str, target_path: str, output_format: str,
+                  *, overwrite: bool = True) -> str:
     """Convert a recorded WAV file to mp3 or opus using bundled ffmpeg."""
     fmt = (output_format or "wav").lower()
     if fmt == "wav":
-        os.replace(wav_path, target_path)
-        return
+        return publish_recording(wav_path, target_path, overwrite)
     exe = ffmpeg_path.ffmpeg()
     if fmt == "mp3":
         codec = ["-codec:a", "libmp3lame", "-b:a", "192k"]
@@ -73,17 +100,25 @@ def transcode_wav(wav_path: str, target_path: str, output_format: str) -> None:
         codec = ["-codec:a", "libopus", "-b:a", "96k"]
     else:
         raise ValueError(f"Unsupported audio format: {output_format}")
-    cmd = [exe, "-y", "-hide_banner", "-loglevel", "error", "-i", wav_path, *codec, target_path]
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        creationflags=creationflags,
-    )
-    if proc.returncode != 0 or not os.path.isfile(target_path):
-        raise OSError((proc.stderr or proc.stdout or f"ffmpeg exited {proc.returncode}").strip())
+    fd, encoded = tempfile.mkstemp(prefix="wordarc-encode-", suffix=f".{fmt}",
+                                    dir=pathlib.Path(target_path).parent)
+    os.close(fd)
+    try:
+        cmd = [exe, "-y", "-hide_banner", "-loglevel", "error", "-i", wav_path, *codec, encoded]
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            creationflags=creationflags,
+        )
+        if proc.returncode != 0 or os.path.getsize(encoded) == 0:
+            raise OSError((proc.stderr or proc.stdout or f"ffmpeg exited {proc.returncode}").strip())
+        return publish_recording(encoded, target_path, overwrite)
+    finally:
+        with contextlib.suppress(OSError):
+            pathlib.Path(encoded).unlink(missing_ok=True)
 
 
 class AudioRecorder(QObject):
@@ -102,6 +137,7 @@ class AudioRecorder(QObject):
         self._wav = None
         self._temp_wav_path = ""
         self._target_path = ""
+        self._explicit_target = False
         self._format = "wav"
         self._source = "mic"
         self._frames = 0
@@ -155,21 +191,25 @@ class AudioRecorder(QObject):
         if fmt not in AUDIO_FORMATS:
             fmt = "wav"
 
-        folder = pathlib.Path(output_dir) if output_dir else default_audio_dir()
-        folder.mkdir(parents=True, exist_ok=True)
-        if target_path:
-            dest = pathlib.Path(target_path)
+        try:
+            if target_path:
+                dest = pathlib.Path(target_path)
+            else:
+                folder = pathlib.Path(output_dir) if output_dir else default_audio_dir()
+                stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+                dest = folder / f"audio_{stamp}.{fmt}"
             dest.parent.mkdir(parents=True, exist_ok=True)
-        else:
-            stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-            dest = folder / f"audio_{stamp}.{fmt}"
-
-        fd, temp_wav = tempfile.mkstemp(prefix="wordarc-rec-", suffix=".wav", dir=str(folder))
-        os.close(fd)
+            fd, temp_wav = tempfile.mkstemp(prefix="wordarc-rec-", suffix=".wav",
+                                             dir=dest.parent)
+            os.close(fd)
+        except OSError as exc:
+            self.failed.emit(t("Could not start audio recording: {error}", error=exc))
+            return False
 
         self._source = src
         self._format = fmt
         self._target_path = str(dest)
+        self._explicit_target = bool(target_path)
         self._temp_wav_path = temp_wav
         self._frames = 0
         self._paused = False
@@ -420,27 +460,38 @@ class AudioRecorder(QObject):
         writer.join()
         self._finish_recording()
 
+    def wait_for_stop(self, timeout: float | None = None) -> bool:
+        return self._stop_complete.wait(timeout)
+
     def _finish_recording(self) -> None:
         try:
             self._cleanup_wav()
-            if self._cancelled or self._error_reported:
+            if self._cancelled:
                 self._unlink(self._temp_wav_path)
                 return
             if self._frames <= 0:
                 self._unlink(self._temp_wav_path)
-                self.failed.emit(t("Recording too short, no audio captured."))
+                if not self._error_reported:
+                    self.failed.emit(t("Recording too short, no audio captured."))
                 return
             duration = self._frames / float(audio.RATE)
             target = self._target_path
             fmt = self._format
             try:
-                transcode_wav(self._temp_wav_path, target, fmt)
+                target = transcode_wav(self._temp_wav_path, target, fmt,
+                                       overwrite=self._explicit_target)
             except Exception as exc:
                 # Never throw away the user's audio if transcoding fails: fall back to WAV.
                 _log.warning("audio transcode failed (%s); keeping WAV", exc)
-                fallback = os.path.splitext(target)[0] + ".wav"
-                os.replace(self._temp_wav_path, fallback)
-                target = fallback
+                fallback = str(pathlib.Path(target).with_suffix(".wav"))
+                try:
+                    target = publish_recording(self._temp_wav_path, fallback)
+                except OSError as save_error:
+                    # Expose the original file for recovery even if the destination
+                    # became unavailable after recording started.
+                    self.failed.emit(f"{t('Audio recording')}: {save_error}\n"
+                                     + t("Saved: {path}", path=self._temp_wav_path))
+                    return
             else:
                 if fmt != "wav":
                     self._unlink(self._temp_wav_path)
