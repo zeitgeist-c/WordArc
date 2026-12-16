@@ -1128,6 +1128,10 @@ class TestSettingsSmoke(unittest.TestCase):
         window.show()
         self.app.processEvents()
         self.assertTrue(window._usage_timer.isActive())
+        original = window.gemini_cards_layout.itemAt(0).widget()
+        for _ in range(12):
+            window._on_usage_tick()
+        self.assertIs(original, window.gemini_cards_layout.itemAt(0).widget())
         window.conf.data["gemini_last_used"] = ["2026-09-27T14:32:11+03:00"]
         window._on_usage_tick()
         after = _gemini_card_texts(window)[0]

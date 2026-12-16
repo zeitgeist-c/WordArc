@@ -3,8 +3,7 @@
 The source repository stays private; releases (EXE + BAT only) live in a
 public repo so a portable single-file install can ask "what is the newest
 version?" without shipping a token inside the exe. The GitHub API answers
-unauthenticated for public repos, rate limited per IP — a once-a-day check
-uses one request and stays far under the limit.
+unauthenticated for public repos, rate limited per IP — each startup check uses one request.
 
 A release always supersedes every older one, so an install on 0.8.1 jumps
 straight to 0.8.6: it downloads `releases/latest`, never the steps between.

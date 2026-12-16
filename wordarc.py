@@ -386,17 +386,16 @@ class WordArc:
         self._stop_tail.timeout.connect(self._on_stop_tail)
         self._stop_tail_job = None
 
-        self.tray = QSystemTrayIcon()
+        from notifications import NotificationTray
+        self.tray = NotificationTray()
         self.tray.activated.connect(self._tray_clicked)
-        # Once a day, quietly: a frozen install asks the public release repo
-        # for the newest tag and only then knocks on the tray. The timer fires
-        # the check on its own thread, so a slow network never slows boot.
+        # Run once per launch, after the event loop has had time to paint.
         self._update_thread = None
         self._update_cancel = threading.Event()
         self._update_timer = QTimer()
         self._update_timer.setSingleShot(True)
         self._update_timer.timeout.connect(self._update_startup_check)
-        self._update_timer.start(30_000)
+        self._update_timer.start(2500)
         self.screenshot_controller = screenshot_capture.ScreenshotController(
             self.conf, self.settings_window)
         self.screenshot_controller.failed.connect(self._on_screenshot_failed)
@@ -406,6 +405,8 @@ class WordArc:
             self._on_screenshot_preferences_saved)
         self.screenshot_controller.ocr_done.connect(self._on_screenshot_ocr)
         self.screenshot_controller.speak_done.connect(self._on_screenshot_speak)
+        self.screenshot_controller.add_capture_helper(self.tray)
+        self.screenshot_controller.translate_aborted.connect(self._cancel_image_translation)
         self.screenshot_controller.translate_done.connect(
             self._on_screenshot_translate)
         self.screenshot_controller.translate_started.connect(
@@ -414,6 +415,7 @@ class WordArc:
             self._start_region_screen_recording)
         self.selection_controller = selection_bar.SelectionBarController(
             self.conf)
+        self.selection_controller.action_cancelled.connect(self._cancel_selection_notice)
         self.selection_controller.failed.connect(self._on_selection_failed)
         self.selection_controller.action_started.connect(
             self._on_selection_busy)
@@ -810,7 +812,14 @@ class WordArc:
             self.tray.showMessage(BRAND.name, message,
                                   QSystemTrayIcon.MessageIcon.Warning, 5000)
 
+    def _cancel_selection_notice(self):
+        self.tray.cancel("selection")
+
+    def _cancel_image_translation(self):
+        self.tray.cancel("image")
+
     def _on_selection_failed(self, message):
+        self._cancel_selection_notice()
         logging.getLogger("wordarc.selection").warning("selection failed: %s",
                                                        message)
         if self.tray.isVisible():
@@ -818,34 +827,37 @@ class WordArc:
                                   QSystemTrayIcon.MessageIcon.Warning, 5000)
 
     def _on_selection_result(self, kind, text):
-        # Queued in from the AI worker thread; safe on the GUI thread.
-        titles = {"translate": t("Translate to Turkish"),
-                  "explain": t("Explain"), "summarize": t("Summarize")}
-        dialog = selection_bar.SelectionResultDialog(
-            titles.get(kind, t("Translate to Turkish")), text)
-        try:
-            anchor = self.selection_controller.popup_rect()
-        except Exception:  # noqa: BLE001 - positioning is best effort
-            anchor = None
+        if kind == "translate":
+            self._translation_result("selection", text)
+            return
+        self._cancel_selection_notice()
+        titles = {"explain": t("Explain"), "summarize": t("Summarize")}
+        dialog = selection_bar.SelectionResultDialog(titles.get(kind, t("Translate")), text)
+        anchor = self.selection_controller.popup_rect()
         if anchor is not None:
             dialog.position_near(anchor)
         dialog.exec()
 
     def _on_selection_busy(self, kind):
-        # The bar already says it in place; the balloon covers the case where
-        # the user looked away (slow servers answer late).
-        titles = {"translate": t("Translate to Turkish"),
-                  "explain": t("Explain"), "summarize": t("Summarize")}
-        if self.tray.isVisible():
-            self.tray.showMessage(
-                BRAND.name, titles.get(kind, t("Translating…")) + "…",
-                QSystemTrayIcon.MessageIcon.Information, 3000)
+        if kind == "translate":
+            self.tray.notify(t("Translation"), t("Translating…"), key="selection", pending=True)
+        else:
+            self.tray.notify(BRAND.name, (t("Explain") if kind == "explain" else t("Summarize")) + "…",
+                             key="selection", pending=True, timeout=3000)
 
     def _on_screenshot_translate_started(self):
-        if self.tray.isVisible():
-            self.tray.showMessage(BRAND.name, t("Translating…"),
-                                  QSystemTrayIcon.MessageIcon.Information,
-                                  3000)
+        self.tray.notify(t("Translation"), t("Translating…"), key="image", pending=True)
+
+    def _translation_result(self, key, text):
+        if not text or not text.strip():
+            self.tray.notify(t("Translation"), t("No readable text found in the capture.")
+                             if key == "image" else t("Could not read the selection."),
+                             key=key, timeout=5000, warning=True)
+            return
+        self.tray.notify(t("Translation"), text, key=key, actions=[
+            (t("Close"), lambda: None),
+            (t("Copy"), lambda: QApplication.clipboard().setText(text)),
+        ])
 
     def _on_screenshot_ocr(self, text):
         # Queued in from the OCR worker thread; safe on the GUI thread.
@@ -878,17 +890,7 @@ class WordArc:
         self.tts.speak(text, speed)
 
     def _on_screenshot_translate(self, text):
-        # Queued in from the translate worker thread; safe on the GUI thread.
-        if not text:
-            self._on_screenshot_failed(t("No readable text found in the capture."))
-            return
-        dialog = screenshot_capture.TranslationResultDialog(text)
-        dialog.exec()
-        if dialog.result() == dialog.DialogCode.Accepted:
-            if self.tray.isVisible():
-                self.tray.showMessage(
-                    BRAND.name, t("Translation copied to the clipboard."),
-                    QSystemTrayIcon.MessageIcon.Information, 4000)
+        self._translation_result("image", text)
 
     def _on_screenshot_preferences_saved(self, directory, image_format):
         window = self.settings_window
@@ -1802,12 +1804,22 @@ class WordArc:
         if self.settings_window is not None and hasattr(self.settings_window, "set_screen_recording_state"):
             self.settings_window.set_screen_recording_state(
                 "idle", t("Saved: {path}", path=joined), paused=False)
-        if self.tray.isVisible() and paths:
-            self.tray.showMessage(
-                BRAND.name, t("Screen recording saved: {name}", name=joined),
-                QSystemTrayIcon.MessageIcon.Information, 5000,
-            )
+        for path in paths:
+            video = Path(path).absolute()
+            self.tray.notify(t("Screen recording"),
+                             t("Screen recording saved: {name}", name=video.name),
+                             actions=[
+                                 (t("Open the folder"), lambda p=video.parent: self._open_recording_path(p)),
+                                 (t("Open video"), lambda p=video: self._open_recording_path(p)),
+                             ], timeout=15000)
         self._refresh_tray()
+
+    def _open_recording_path(self, path):
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QDesktopServices
+        if not path.exists() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.tray.notify(t("Screen recording"), t("Failed: {error}", error=str(path)),
+                             warning=True, timeout=7000)
 
     def _on_screen_rec_failed(self, message):
         if getattr(self, "screen_hud", None) is not None:
@@ -1840,27 +1852,44 @@ class WordArc:
         return bool(getattr(sys, "frozen", False))
 
     def _update_startup_check(self):
-        # The first silent check runs 30 s after boot; after that only once
-        # per day, and never from a source checkout.
+        if not getattr(self, "_quitting", False):
+            self._run_update_check(tray=True)
+
+    def _open_updates(self):
         if not self._updates_possible():
+            from PyQt6.QtCore import QUrl
+            from PyQt6.QtGui import QDesktopServices
+            from update import RELEASE_REPO
+            QDesktopServices.openUrl(QUrl(f"https://github.com/{RELEASE_REPO}/releases/latest"))
             return
-        import update as update_mod
-        stamp = str(self.conf.get("update_last_check", "") or "")
-        if not update_mod.last_check_is_old(stamp):
-            return
-        self._run_update_check(tray=True)
+        self.open_settings()
+        self.settings_window.navigate_to("application")
+        info = getattr(self, "_available_update", None)
+        if info is not None:
+            self.settings_window.show_update_available(info)
+        from PyQt6.QtWidgets import QScrollArea
+        target = self.settings_window.update_status
+        parent = target.parentWidget()
+        while parent and not isinstance(parent, QScrollArea):
+            parent = parent.parentWidget()
+        if parent:
+            QTimer.singleShot(0, lambda: parent.ensureWidgetVisible(target, 20, 80))
 
     def _update_check(self):
         self._run_update_check(tray=False)
 
     def _run_update_check(self, tray):
+        if getattr(self, "_active_update_check", None) is not None:
+            return
         if self._update_thread is not None and self._update_thread.is_alive():
             return
-        if not self._updates_possible():
-            if not tray and self.settings_window is not None:
+        if not tray and not self._updates_possible():
+            if self.settings_window is not None:
                 self.settings_window.show_update_error(
                     t("Updates are only available in the installed program."))
             return
+        if not tray and hasattr(self, "_update_timer"):
+            self._update_timer.stop()
         self._update_manual = not tray
         if not tray and self.settings_window is not None:
             self.settings_window.show_update_checking()
@@ -1894,25 +1923,31 @@ class WordArc:
 
     def _update_checked(self, info):
         import update as update_mod
-        self.conf["update_last_check"] = update_mod.now_stamp()
+        self._available_update = info if self._updates_possible() else None
+        # A recent timestamp is displayed as "up to date" in Settings.
+        self.conf["update_last_check"] = "" if info else update_mod.now_stamp()
         try:
             self.conf.save()
         except OSError:
             pass
-        manual = getattr(self, "_update_manual", False)
         window = self.settings_window
-        if info is None:
-            if manual and window is not None:
-                window.show_update_latest()
-            return
         if window is not None:
-            window.show_update_available(info)
-        elif self.tray.isVisible():
-            self.tray.showMessage(
-                BRAND.name,
-                t("Version {version} is out. Check it from Settings ▸ Updates."
-                  ).format(version=info.version),
-                QSystemTrayIcon.MessageIcon.Information, 10000)
+            if info is None:
+                window.show_update_latest()
+            elif self._updates_possible():
+                window.show_update_available(info)
+            else:
+                window.show_update_current()
+        if not getattr(self, "_update_manual", False) or window is None:
+            if info is None:
+                self.tray.notify(t("Updates"), t("You are on the newest version ({version}).",
+                                 version=BRAND.version), owner=window, timeout=5000)
+            else:
+                self.tray.notify(t("Update available"),
+                                 t("New version {version} is ready to download ({size} MB).",
+                                   version=info.version, size=max(1, round(info.size / 1048576))),
+                                 actions=[(t("Updates"), self._open_updates)],
+                                 owner=window, timeout=20000)
 
     def _update_failed(self, message):
         self._update_handoff_active = False
@@ -1920,9 +1955,9 @@ class WordArc:
         translated = t(message)
         if window is not None:
             window.show_update_error(translated)
-        elif getattr(self, "_update_manual", False) and self.tray.isVisible():
-            self.tray.showMessage(BRAND.name, translated,
-                                  QSystemTrayIcon.MessageIcon.Warning, 8000)
+        if window is None or not getattr(self, "_update_manual", False):
+            self.tray.notify(t("Update failed"), translated, owner=window,
+                             warning=True, timeout=8000)
 
     def _update_install(self):
         if getattr(self, "_update_handoff_active", False):
@@ -1931,6 +1966,8 @@ class WordArc:
         info = getattr(window, "_update_info", None) if window else None
         if info is None or not self._updates_possible():
             return
+        self._update_manual = True
+        self._available_update = None
         self._pending_install_info = info
         worker = _UpdateWorker(BRAND.version)
         worker.progress.connect(self._update_progress)
@@ -1999,6 +2036,8 @@ class WordArc:
                 self.conf, launch_command(), meeting_command(), self.meetings,
                 tts=getattr(self, "tts", None),
             )
+            if getattr(self, "_available_update", None) is not None:
+                self.settings_window.show_update_available(self._available_update)
             self.settings_window.recording_requested.connect(self._window_record)
             self.settings_window.screenshot_requested.connect(
                 lambda mode: self.screenshot_controller.start(

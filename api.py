@@ -124,9 +124,9 @@ def _open(req, timeout, attempts=3, should_stop=None, body_factory=None):
             delay = min(4.0, delay + random.uniform(0.0, 0.15))
             exc.close()
             end = time.monotonic() + delay
-            while time.monotonic() < end:
+            while (remaining := end - time.monotonic()) > 0:
                 _cancelled(should_stop)
-                time.sleep(min(0.1, end - time.monotonic()))
+                time.sleep(min(0.1, remaining))
 
 
 def _read_response(req, timeout=120, attempts=3, should_stop=None,

@@ -456,58 +456,6 @@ class TestTranslateRecognition(unittest.TestCase):
                 asyncio.run(ocr._recognize_all(b"png"))
 
 
-class TestTranslationResultDialog(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.app = QApplication.instance() or QApplication([])
-
-    def test_showing_writes_nothing_to_the_clipboard(self):
-        from PyQt6.QtWidgets import QApplication as QA
-        QA.clipboard().setText("sentinel")
-        dialog = screenshot_capture.TranslationResultDialog("merhaba dünya")
-        self.addCleanup(dialog.close)
-        self.app.processEvents()
-        self.assertEqual(QA.clipboard().text(), "sentinel")
-        self.assertIn("merhaba", dialog.findChildren(
-            screenshot_capture.QTextEdit)[0].toPlainText())
-
-    def test_copy_writes_only_on_click(self):
-        from PyQt6.QtWidgets import QApplication as QA
-        QA.clipboard().setText("sentinel")
-        dialog = screenshot_capture.TranslationResultDialog("merhaba dünya")
-        self.addCleanup(dialog.close)
-        dialog.show()
-        self.app.processEvents()
-        self.assertEqual(QA.clipboard().text(), "sentinel")
-        QTest.mouseClick(dialog.copy_button, Qt.MouseButton.LeftButton)
-        self.app.processEvents()
-        self.assertEqual(QA.clipboard().text(), "merhaba dünya")
-
-    def test_copy_on_the_left_close_on_the_right_same_size(self):
-        dialog = screenshot_capture.TranslationResultDialog("kısa metin")
-        self.addCleanup(dialog.close)
-        dialog.show()
-        self.app.processEvents()
-        self.assertLess(dialog.copy_button.x(), 200)
-        close_button = [button for button in dialog.findChildren(
-            dialog.copy_button.__class__)
-            if button is not dialog.copy_button][0]
-        self.assertGreater(close_button.x(), dialog.copy_button.x())
-        self.assertEqual(dialog.copy_button.width(), close_button.width())
-
-    def test_width_follows_text_height_stays(self):
-        short = screenshot_capture.TranslationResultDialog("kısa")
-        long_text = screenshot_capture.TranslationResultDialog(
-            "uzun bir satır " * 20)
-        self.addCleanup(short.close)
-        self.addCleanup(long_text.close)
-        short.show()
-        long_text.show()
-        self.app.processEvents()
-        self.assertGreater(long_text.width(), short.width())
-        self.assertEqual(long_text.height(), short.height())
-
-
 class TestTranslateI18n(unittest.TestCase):
     def test_new_strings_in_all_tables(self):
         keys = ("Translate to Turkish", "Screenshot translation",

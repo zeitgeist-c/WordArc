@@ -2831,3 +2831,13 @@ for _code, _values in {
     ),
 }.items():
     TABLES[_code].update(dict(zip(_SHORTCUT_PAGE_KEYS, _values)))
+
+for _code, (_translation, _video) in {
+    "tr": ("Çeviri", "Videoyu aç"), "de": ("Übersetzung", "Video öffnen"),
+    "es": ("Traducción", "Abrir vídeo"), "fr": ("Traduction", "Ouvrir la vidéo"),
+    "it": ("Traduzione", "Apri video"), "pt-BR": ("Tradução", "Abrir vídeo"),
+    "ru": ("Перевод", "Открыть видео"), "pl": ("Tłumaczenie", "Otwórz wideo"),
+    "nl": ("Vertaling", "Video openen"), "zh-CN": ("翻译", "打开视频"),
+    "ja": ("翻訳", "動画を開く"), "ko": ("번역", "동영상 열기"),
+}.items():
+    TABLES[_code].update({"Translation": _translation, "Open video": _video})

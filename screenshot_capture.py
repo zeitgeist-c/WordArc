@@ -20,7 +20,7 @@ from PyQt6.QtGui import (QColor, QCursor, QFont, QGuiApplication, QIcon, QImage,
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import (QButtonGroup, QColorDialog, QDialog,
                              QFileDialog, QFrame, QHBoxLayout,
-                             QPushButton, QTextEdit, QToolButton, QSpinBox,
+                             QPushButton, QToolButton, QSpinBox,
                              QVBoxLayout, QWidget)
 
 import api
@@ -1074,77 +1074,6 @@ def save_capture_silently(image, conf, now=None) -> Path:
     return target
 
 
-class TranslationResultDialog(QDialog):
-    """Small readable window for a screenshot translation.
-
-    The clipboard is written only when the user presses Copy: showing the
-    window never touches it. Copy sits on the left, Close on the right, both
-    the same size; the width grows with the text while the height stays put.
-    """
-
-    MIN_WIDTH = 380
-    MAX_WIDTH = 680
-    HEIGHT = 250
-
-    def __init__(self, text, parent=None):
-        super().__init__(parent)
-        self._text = str(text or "")
-        self.setWindowTitle(t("Screenshot translation"))
-        self.setMinimumSize(self.MIN_WIDTH, 220)
-        pal = theme.palette()
-        self.setStyleSheet(f"""
-            TranslationResultDialog {{
-                background: {pal.window};
-            }}
-            QTextEdit {{
-                background: {pal.surface}; color: {pal.text};
-                border: 1px solid {pal.border}; border-radius: 8px;
-                padding: 10px 12px;
-                font-size: 14px;
-            }}
-            QPushButton {{
-                background: {pal.surface_alt}; color: {pal.text};
-                border: 1px solid {pal.border}; border-radius: 6px;
-                padding: 6px 12px;
-            }}
-            QPushButton:hover {{ background: {pal.hover}; border-color: {pal.violet}; }}
-            QPushButton:default {{ background: {pal.primary}; color: #FFFFFF; border-color: {pal.primary}; }}
-        """)
-        layout = QVBoxLayout(self)
-        self._view = QTextEdit(self)
-        self._view.setReadOnly(True)
-        self._view.setPlainText(self._text)
-        self._view.setAccessibleName(t("Screenshot translation"))
-        layout.addWidget(self._view)
-        row = QHBoxLayout()
-        self.copy_button = QPushButton(t("Copy"), self)
-        self.copy_button.setDefault(True)
-        self.copy_button.clicked.connect(self._copy)
-        row.addWidget(self.copy_button)
-        row.addStretch(1)
-        close_button = QPushButton(t("Close"), self)
-        close_button.clicked.connect(self.reject)
-        row.addWidget(close_button)
-        layout.addLayout(row)
-        width = max(self.copy_button.sizeHint().width(),
-                    close_button.sizeHint().width(), 110)
-        self.copy_button.setFixedWidth(width)
-        close_button.setFixedWidth(width)
-        metrics = self._view.fontMetrics()
-        longest = 0
-        for line in self._text.splitlines():
-            advance = metrics.horizontalAdvance(line)
-            if advance > longest:
-                longest = advance
-        fitted = min(max(longest + 70, self.MIN_WIDTH), self.MAX_WIDTH)
-        self.resize(int(fitted), self.HEIGHT)
-
-    def _copy(self):
-        from PyQt6.QtWidgets import QApplication
-        QApplication.clipboard().setText(self._text)
-        self.accept()
-
-
 class ScreenshotController(QWidget):
     """Owns the capture overlay for WordArc's global hotkey and tab."""
 
@@ -1160,6 +1089,7 @@ class ScreenshotController(QWidget):
     # the network, so the owner can say "waiting" (tray balloon). The overlay
     # is already gone by then, so nothing on screen says what is happening.
     translate_started = pyqtSignal()
+    translate_aborted = pyqtSignal()
 
     def __init__(self, conf, parent=None):
         super().__init__(None)
@@ -1447,7 +1377,6 @@ class ScreenshotController(QWidget):
         # Gemini, never the image.
         self._close_overlay()
         self._restore_owner()
-        self.translate_started.emit()
         self._enqueue_ocr(("translate", image, ""))
 
     def _on_overlay_record(self, rect):
@@ -1499,6 +1428,7 @@ class ScreenshotController(QWidget):
                 kind, image, language = request
                 try:
                     if kind == "translate":
+                        self.translate_started.emit()
                         self._run_translate_request(image)
                     else:
                         self._run_read_request(image, language,
@@ -1508,6 +1438,8 @@ class ScreenshotController(QWidget):
                     logging.getLogger("wordarc.screenshot").warning(
                         "screenshot OCR request failed: %s", exc)
                     try:
+                        if kind == "translate":
+                            self.translate_aborted.emit()
                         self.failed.emit(str(exc))
                     except Exception:
                         pass
@@ -1529,6 +1461,7 @@ class ScreenshotController(QWidget):
         try:
             text = ocr.extract_text_for_translate(image)
         except ocr.OcrUnavailable as exc:
+            self.translate_aborted.emit()
             self.failed.emit(str(exc))
             return
         if not text.strip():
@@ -1545,11 +1478,13 @@ class ScreenshotController(QWidget):
             translated = client.translate(text, model,
                                           SCREENSHOT_TRANSLATE_PROMPT)
         except api.ApiError as exc:
+            self.translate_aborted.emit()
             self.failed.emit(str(exc))
             return
         except Exception as exc:  # noqa: BLE001 - surfaced, not hidden
             logging.getLogger("wordarc.screenshot").warning(
                 "screenshot translation failed: %s", exc)
+            self.translate_aborted.emit()
             self.failed.emit(str(exc))
             return
         self.translate_done.emit(translated)

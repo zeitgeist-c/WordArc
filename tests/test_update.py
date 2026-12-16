@@ -308,14 +308,14 @@ class LifecycleTests(unittest.TestCase):
         controller._update_thread = None
         return controller
 
-    def test_startup_check_is_quiet_and_once_a_day(self):
+    def test_startup_check_runs_even_after_recent_check(self):
         controller = self._controller()
         controller._updates_possible = lambda: True
         controller._run_update_check = mock.Mock()
         controller.conf["update_last_check"] = update.now_stamp()
         controller._update_startup_check()
-        # fresh stamp -> no run
-        controller._run_update_check.assert_not_called()
+        controller._run_update_check.assert_called_once_with(tray=True)
+        controller._run_update_check.reset_mock()
         controller.conf["update_last_check"] = "2020-01-01T00:00:00"
         controller._update_startup_check()
         # old stamp -> run
@@ -376,20 +376,44 @@ class LifecycleTests(unittest.TestCase):
         controller._finish_update_check(token, info=None)
         controller.settings_window.show_update_latest.assert_not_called()
 
-    def test_new_version_offers_window_when_open_else_tray(self):
+    def test_new_version_offers_window_and_startup_card(self):
         controller = self._controller()
+        controller._updates_possible = lambda: True
         info = update.UpdateInfo("9.9.9", "WordArc-9.9.9.exe", "", "", 10, "")
         window = mock.Mock()
         controller.settings_window = window
         controller._update_checked(info)
         window.show_update_available.assert_called_once_with(info)
         controller.tray.showMessage.assert_not_called()
+        self.assertIs(controller.tray.notify.call_args.kwargs["owner"], window)
 
         controller.settings_window = None
         controller._update_checked(info)
-        self.assertIn("9.9.9", controller.tray.showMessage.call_args[0][1])
+        self.assertIn("9.9.9", controller.tray.notify.call_args.args[1])
+        self.assertIsNone(controller.tray.notify.call_args.kwargs["owner"])
+        self.assertEqual(controller.conf["update_last_check"], "")
 
-    def test_source_checkout_never_checks(self):
+    def test_startup_latest_and_failure_are_distinct(self):
+        controller = self._controller()
+        controller._update_checked(None)
+        self.assertIn("newest", controller.tray.notify.call_args.args[1])
+        controller._update_failed("Update server could not be reached.")
+        self.assertTrue(controller.tray.notify.call_args.kwargs["warning"])
+        self.assertIn("server", controller.tray.notify.call_args.args[1])
+
+    def test_source_startup_is_read_only(self):
+        controller = self._controller()
+        controller._updates_possible = lambda: False
+        controller.settings_window = mock.Mock()
+        controller._run_update_check = mock.Mock()
+        controller._update_startup_check()
+        controller._run_update_check.assert_called_once_with(tray=True)
+        controller._update_checked(update.UpdateInfo("9.9.9", "WordArc-9.9.9.exe", "", "", 10, ""))
+        controller.settings_window.show_update_available.assert_not_called()
+        self.assertIsNone(controller._available_update)
+        self.assertIn("9.9.9", controller.tray.notify.call_args.args[1])
+
+    def test_source_checkout_rejects_manual_install_flow(self):
         controller = self._controller()
         controller._updates_possible = lambda: False
         controller.settings_window = mock.Mock()

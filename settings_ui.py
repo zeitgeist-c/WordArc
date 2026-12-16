@@ -5328,7 +5328,7 @@ class SettingsWindow(QDialog):
     def _on_usage_tick(self):
         if getattr(self, "_gemini_keys", None) is not None \
                 and self._gemini_testing is None:
-            self._refresh_gemini_keys()
+            self._refresh_gemini_keys(usage_only=True)
 
     @staticmethod
     def _format_last_used(stamp):
@@ -5406,7 +5406,14 @@ class SettingsWindow(QDialog):
             body.addWidget(verdict)
         return card
 
-    def _refresh_gemini_keys(self, selected=None):
+    def _refresh_gemini_keys(self, selected=None, *, usage_only=False):
+        count = len(self._gemini_keys)
+        daily, totals = self.conf.usage_counts(count)
+        stamps = self.conf.rotation_stamps(count)
+        usage = (tuple(daily), tuple(totals), tuple(stamps))
+        if usage_only and getattr(self, "_displayed_usage", None) == usage:
+            return
+        self._displayed_usage = usage
         if selected is None:
             selected = getattr(self, "_gemini_selected", 0)
         self._gemini_selected = selected
@@ -5416,11 +5423,9 @@ class SettingsWindow(QDialog):
             if widget is not None and widget is not self.gemini_empty_label:
                 widget.deleteLater()
         self._gemini_card_buttons = {}
-        daily, totals = self.conf.usage_counts(len(self._gemini_keys))
         self.gemini_today_value.setText(str(sum(daily)))
         self.gemini_total_value.setText(str(sum(totals)))
         self.gemini_empty_label.setVisible(not self._gemini_keys)
-        stamps = self.conf.rotation_stamps(len(self._gemini_keys))
         labels = (list(getattr(self, "_gemini_labels", []) or [])
                   + [""] * len(self._gemini_keys))[:len(self._gemini_keys)]
         self._gemini_labels = labels

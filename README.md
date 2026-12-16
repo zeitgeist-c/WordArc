@@ -134,6 +134,7 @@ Capture screen video with optional system audio and microphone mixing.
 - **Capture mode** — `Single screen`, `Dual screen` (`Side by side`, `Separate files`, or `Picture in picture`), `Window`, `Browser tab` (with optional `Crop browser toolbar (page only)`), or `Custom area`.
 - **Recording** — `Start recording`, `Pause` / `Resume`, `Cancel`, `Include system audio`, `Include microphone`, and `Frame rate` (`24`, `30`, or `60 FPS`).
 - A small capture-excluded floating HUD stays visible during active recording with live duration, pause/resume, and stop controls.
+- When the recording is saved, choose **Open video** or **Open the folder** in the bottom-right notification. Separate streams get individual actions.
 - `Screen recording settings` opens the drawer for container format (`MP4`, `MKV`, `WEBM`), cursor visibility, save folder, and optional global shortcut.
 
 ### 7. Screenshot
@@ -149,15 +150,17 @@ Capture and reuse what is on screen.
 - **Save all screens shortcut** (`Alt+Pause` by default) combines all displays into one image, saves it to the screenshot folder, and copies it to the clipboard. The tray menu also offers `Save all screens instantly`.
 - `Screenshot settings` opens the drawer for **Save folder** and **Image format** (`PNG`, `JPEG`, `JPEG XL (.jxl)`).
 
-Captures stay local. Nothing is uploaded for the read-aloud path — the OCR runs on your machine.
+OCR runs locally. For translation, WordArc sends the recognized text to Gemini and keeps the image on your computer. Read-aloud uses local OCR.
 
 ### 8. Text selection toolbar
 
-Select text in any application and a small toolbar appears next to it: copy, translate to Turkish, explain, summarise. Copy writes straight to the clipboard and works offline; the three AI actions show the answer in a small window whose own Copy button is the only path to the clipboard. Password fields and empty selections are skipped quietly, and the toolbar never steals focus from the application you selected in. Enable it under Settings → Application → `Text selection bar` (off by default).
+Select text in any application and a small toolbar appears next to it: copy, translate to Turkish, explain, summarise. Copy works offline. For both screenshots and selected text, the bottom-right **Translating…** card changes in place to a scrollable result. Choose **Copy** to put the result on the clipboard or **Close** to dismiss it. Password fields and empty selections are skipped quietly, and the toolbar never steals focus from the application you selected in. Enable it under Settings → Application → `Text selection bar` (off by default).
 
 ### 9. Settings
 
 ![Settings](./docs/screenshots/06-settings.png)
+
+At startup WordArc checks for a newer GitHub release in the background. A compact card reports the result in the active WordArc window or at the bottom right of the desktop. The installed app lets you review and start the update in Settings. Source runs link to the release page.
 
 Five shared sections under **Settings** (tool-specific options live in each tool's contextual settings drawer):
 
@@ -266,6 +269,7 @@ settings_ui.py             grouped navigation window and contextual settings dra
 screenshot_capture.py      region, window, and screen capture, local preview
 screenshot_editor.py       in-place screenshot annotation and export
 selection_bar.py           global text selection toolbar
+notifications.py           desktop cards and translation results
 break_reminder.py          optional break reminder
 hotkey.py                  global hotkeys
 api.py                     Gemini client and cleanup pass

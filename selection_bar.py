@@ -869,6 +869,7 @@ class SelectionBarController(QObject):
     # so the owner can say "waiting" somewhere the bar itself cannot reach
     # (tray balloon). Carries the action kind: translate/explain/summarize.
     action_started = pyqtSignal(str)
+    action_cancelled = pyqtSignal()
 
     PROMPTS = {"translate": (SELECTION_TRANSLATE_PROMPT, "Translate to Turkish"),
                "explain": (SELECTION_EXPLAIN_PROMPT, "Explain"),
@@ -933,6 +934,9 @@ class SelectionBarController(QObject):
     def _poll(self):
         if self._polling or self._working or not self._enabled:
             return
+        if _backend() is None:
+            self._on_polled(None)
+            return
         self._polling = True
         source_window = _foreground_window()
 
@@ -968,7 +972,8 @@ class SelectionBarController(QObject):
             return
         if selection is None:
             self._consumed = None
-            self._hide()
+            if self._current is not None:
+                self._hide()
             return
         if self._consumed is not None and _match(self._consumed, selection):
             # Already acted on this exact selection: stay hidden until the
@@ -1060,12 +1065,12 @@ class SelectionBarController(QObject):
                 self._settled.emit(
                     ("fail", t("The selection is too long."), gen))
                 return
-            keys = (self.conf.gemini_keys()
-                    if hasattr(self.conf, "gemini_keys") else [])
-            model = str(self.conf.get("gemini_translate_model", "")
-                        or "gemini-3.5-flash-lite")
-            prompt, _title = self.PROMPTS[kind]
             try:
+                keys = (self.conf.gemini_keys()
+                        if hasattr(self.conf, "gemini_keys") else [])
+                model = str(self.conf.get("gemini_translate_model", "")
+                            or "gemini-3.5-flash-lite")
+                prompt, _title = self.PROMPTS[kind]
                 client = api.GeminiClient(keys)
                 answer = getattr(client, kind)(fresh.text, model, prompt)
             except api.ApiError as exc:
@@ -1090,8 +1095,10 @@ class SelectionBarController(QObject):
             # Hidden or replaced while the worker ran: never act on the old.
             # Still restore the buttons so a later show starts clean.
             self._hide()
+            self.action_cancelled.emit()
             log.info("dropping late selection result (%s)", kind)
         elif kind == "stale":
+            self.action_cancelled.emit()
             self._apply_stale(payload)
         elif kind == "fail":
             self._hide()

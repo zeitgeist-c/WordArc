@@ -60,6 +60,16 @@ class TestGeminiRequests(unittest.TestCase):
         self.assertEqual(seen["headers"]["x-goog-api-key"], "secret")
         self.assertNotIn("generationConfig", seen["payload"])
 
+    def test_retry_never_sleeps_for_a_negative_interval(self):
+        error = urllib.error.HTTPError("https://example.test", 429, "busy",
+                                       {"Retry-After": "1"}, io.BytesIO())
+        with mock.patch.object(api.urllib.request, "urlopen", side_effect=[error, "ok"]), \
+             mock.patch.object(api.random, "uniform", return_value=0), \
+             mock.patch.object(api.time, "monotonic", side_effect=[0, .999, 1.01, 1.02]), \
+             mock.patch.object(api.time, "sleep") as sleep:
+            self.assertEqual(api._open(mock.Mock(), 1), "ok")
+        self.assertAlmostEqual(sleep.call_args.args[0], .001)
+
     def test_transient_http_error_is_retried(self):
         error = urllib.error.HTTPError(
             "https://example.test", 429, "busy", {"Retry-After": "0"},

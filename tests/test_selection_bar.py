@@ -615,6 +615,30 @@ class TestSelectionController(unittest.TestCase):
         self.assertFalse(controller._timer.isActive())
         self.assertFalse(controller.bar.isVisible())
 
+    def test_missing_backend_does_not_spawn_workers_or_reset_idle_bar(self):
+        controller = self._controller()
+        with mock.patch.object(selection_bar, "_backend", return_value=None), \
+             mock.patch.object(selection_bar.threading, "Thread") as worker, \
+             mock.patch.object(controller.bar, "show_idle") as reset:
+            controller.set_enabled(True)
+            controller._poll()
+            worker.assert_not_called()
+            reset.assert_not_called()
+
+    def test_key_read_failure_releases_translation(self):
+        controller = self._controller()
+        controller.set_enabled(True)
+        errors = []
+        controller.failed.connect(errors.append)
+        with mock.patch.object(selection_bar, "read_selection", return_value=_sel("test")), \
+             mock.patch.object(controller.conf, "gemini_keys", side_effect=OSError("unavailable")), \
+             mock.patch.object(selection_bar.threading.Thread, "start", lambda thread: thread.run()):
+            controller._on_polled(_sel("test"))
+            controller._on_action("translate", "test")
+        self.assertFalse(controller._working)
+        self.assertTrue(controller._timer.isActive())
+        self.assertEqual(errors, ["unavailable"])
+
     def test_selection_shows_bar(self):
         controller = self._controller()
         controller.set_enabled(True)
