@@ -124,7 +124,7 @@ def offer(c):
     return c.tray.cards[0]
 
 
-def test_install_from_card_progress_cancel_and_queued_completion(controller):
+def test_install_from_card_progress_cancel_and_queued_completion(controller, tmp_path):
     c = controller
     card = offer(c)
     with mock.patch("wordarc.threading.Thread.start") as start:
@@ -138,8 +138,11 @@ def test_install_from_card_progress_cancel_and_queued_completion(controller):
         assert "50%" in card.body.toPlainText()
         button(card, "Cancel").click()
         assert c._update_worker._cancel.is_set()
-        c._update_worker.installed.emit("9.9.9", "unused.exe")
+        downloaded = tmp_path / "WordArc-9.9.9.exe"
+        downloaded.write_bytes(b"verified installer")
+        c._update_worker.installed.emit("9.9.9", str(downloaded))
         start.assert_called_once()
+        assert not downloaded.exists()
         assert c._pending_install_info is None
         assert c.tray.cards[0].body.toPlainText() == t("Cancelled.")
 

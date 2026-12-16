@@ -1,9 +1,9 @@
 """Self-update over the public WordArc GitHub repository.
 
-The source repository stays private; releases (EXE + BAT only) live in a
-public repo so a portable single-file install can ask "what is the newest
-version?" without shipping a token inside the exe. The GitHub API answers
-unauthenticated for public repos, rate limited per IP — each startup check uses one request.
+The public WordArc repository serves its releases (EXE only) so a portable
+single-file install can ask "what is the newest version?" without shipping a
+token inside the exe. The GitHub API answers unauthenticated for public repos,
+rate limited per IP — each startup check uses one request.
 
 A release always supersedes every older one, so an install on 0.8.1 jumps
 straight to 0.8.6: it downloads `releases/latest`, never the steps between.
@@ -188,6 +188,9 @@ def download(info: UpdateInfo, dest: Path, progress=None, cancel=None) -> Path:
         if actual.lower() != info.sha256.lower():
             dest.unlink(missing_ok=True)
             raise UpdateError("The checksum of the downloaded file does not match.")
+    if cancel is not None and cancel.is_set():
+        dest.unlink(missing_ok=True)
+        raise UpdateError("cancelled")
     return dest
 
 

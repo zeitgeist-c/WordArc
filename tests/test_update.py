@@ -145,6 +145,23 @@ class DownloadTests(unittest.TestCase):
                 update.download(info, dest, cancel=cancel)
             self.assertFalse(dest.exists())
 
+    def test_cancel_during_checksum_verification_deletes_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            info = self._serve(tmp, b"installer-bytes", 15)
+            cancel = threading.Event()
+            dest = Path(tmp) / "cancelled.exe"
+            real_digest = update._sha256_of
+
+            def cancel_while_hashing(path):
+                digest = real_digest(path)
+                cancel.set()
+                return digest
+
+            with mock.patch.object(update, "_sha256_of", side_effect=cancel_while_hashing):
+                with self.assertRaisesRegex(update.UpdateError, "cancelled"):
+                    update.download(info, dest, cancel=cancel)
+            self.assertFalse(dest.exists())
+
     def test_transient_network_failure_is_retried(self):
         import urllib.error
         with tempfile.TemporaryDirectory() as tmp:

@@ -2040,6 +2040,11 @@ class WordArc:
         # Cancel may have crossed the queued completion signal during hashing.
         worker = getattr(self, "_update_worker", None)
         if isinstance(worker, _UpdateWorker) and worker._cancel.is_set():
+            try:
+                Path(new_exe).unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger("wordarc.update").warning(
+                    "cancelled update could not remove downloaded installer")
             self._download_cancelled()
             return
         self._update_handoff_active = True
