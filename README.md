@@ -160,7 +160,7 @@ Select text in any application and a small toolbar appears next to it: copy, tra
 
 ![Settings](./docs/screenshots/06-settings.png)
 
-At startup WordArc checks for a newer GitHub release in the background. A compact card reports the result in the active WordArc window or at the bottom right of the desktop. The installed app lets you review and start the update in Settings. Source runs link to the release page.
+At startup WordArc checks for a newer GitHub release in the background. A compact card reports the result in the active WordArc window or at the bottom right of the desktop. In the installed app, choose **Download and install** directly on the card to follow download progress or cancel before setup starts. You can also review the update in Settings. Source runs link to the release page.
 
 Five shared sections under **Settings** (tool-specific options live in each tool's contextual settings drawer):
 

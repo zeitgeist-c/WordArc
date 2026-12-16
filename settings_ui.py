@@ -1463,7 +1463,6 @@ class SettingsWindow(QDialog):
         self._download_name = None
         self._download_cuda_only = False
         self._update_info = None
-        self._update_cancel = threading.Event()
         self._local_snapshots = {}
         self._local_generation = 0
         self._engine_scan_dialog = None
@@ -5849,7 +5848,9 @@ class SettingsWindow(QDialog):
             "New version {version} is ready to download ({size} MB).").format(
                 version=info.version, size=size_mb))
         self.update_check_button.setVisible(False)
+        self.update_install_button.setEnabled(True)
         self.update_install_button.setVisible(True)
+        self.update_cancel_button.setEnabled(True)
         self.update_cancel_button.setVisible(True)
         self.update_progress.setVisible(False)
 
@@ -5862,6 +5863,7 @@ class SettingsWindow(QDialog):
         self.update_check_button.setEnabled(True)
 
     def show_update_error(self, message):
+        self._update_info = None
         self.update_status.setText(message)
         self.update_check_button.setVisible(True)
         self.update_check_button.setEnabled(True)
@@ -5870,6 +5872,11 @@ class SettingsWindow(QDialog):
         self.update_progress.setVisible(False)
 
     def show_update_progress(self, done, total):
+        self._update_info = None
+        self.update_check_button.setVisible(False)
+        self.update_install_button.setVisible(False)
+        self.update_cancel_button.setEnabled(True)
+        self.update_cancel_button.setVisible(True)
         self.update_progress.setVisible(True)
         self.update_progress.setEnabled(True)
         self.update_progress.setRange(0, 100)
@@ -5878,10 +5885,8 @@ class SettingsWindow(QDialog):
         self.update_status.setText(t("Downloading update… {done} / {total} MB").format(
             done=round(done / (1024 * 1024)), total=round(total / (1024 * 1024))))
 
-    def show_update_installing(self):
-        self.update_progress.setRange(0, 0)  # checksum pass
-        self.update_status.setText(t("Verifying the download…"))
-        self.update_cancel_button.setVisible(False)
+        if total and done == total:
+            self.update_status.setText(t("Verifying the download…"))
 
     def show_update_handoff(self):
         self.update_status.setText(t("Preparing installation. Approve the Windows permission request; this window stays open until setup is ready."))

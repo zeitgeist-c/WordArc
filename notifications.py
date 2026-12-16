@@ -3,7 +3,7 @@ from PyQt6.QtCore import Qt, QTimer
 from weakref import ref
 from PyQt6.QtGui import QCursor, QTextDocument
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
-                             QPushButton, QSystemTrayIcon, QTextEdit, QVBoxLayout)
+                             QProgressBar, QPushButton, QSystemTrayIcon, QTextEdit, QVBoxLayout)
 
 from brand import BRAND
 from i18n import t
@@ -50,11 +50,16 @@ class Notice(QFrame):
         self.body.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.body.document().setDocumentMargin(0)
         layout.addWidget(self.body)
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(6)
+        self.progress.hide()
+        layout.addWidget(self.progress)
         self.buttons = QHBoxLayout()
         self.buttons.addStretch()
         layout.addLayout(self.buttons)
 
-    def set_content(self, title, message, actions, timeout, warning):
+    def set_content(self, title, message, actions, timeout, warning, progress):
         p = palette()
         self.setStyleSheet(f"""
             #notice {{background:{p.surface}; border:1px solid {p.border}; border-radius:14px;}}
@@ -62,6 +67,8 @@ class Notice(QFrame):
                     font:600 14px 'Segoe UI'; border:none;}}
             QTextEdit {{background:transparent; color:{p.text}; border:none;
                         padding:0; font:15px 'Segoe UI';}}
+            QProgressBar {{background:{p.surface_alt}; border:none; border-radius:3px;}}
+            QProgressBar::chunk {{background:{p.violet}; border-radius:3px;}}
             QPushButton {{background:{p.surface_alt}; color:{p.text}; font:600 14px 'Segoe UI';
                          padding:6px 15px; border:1px solid {p.border}; border-radius:8px;}}
             QPushButton#dismiss {{background:transparent; padding:0; font-size:19px; border:none;}}
@@ -71,6 +78,9 @@ class Notice(QFrame):
         self.setWindowTitle(heading)
         self.title.setText(heading)
         self.body.setPlainText(message)
+        self.progress.setVisible(progress is not None)
+        if progress is not None:
+            self.progress.setValue(progress)
         while self.buttons.count() > 1:
             button = self.buttons.takeAt(1).widget()
             button.hide()
@@ -103,11 +113,14 @@ class Notice(QFrame):
             self._measured_width = width
         self.body.setFixedHeight(min(self._text_height, 300, area.height() // 3))
         row = 34 + 9 if self.buttons.count() > 1 else 0
+        if not self.progress.isHidden():
+            row += 15
         self.setFixedHeight(24 + 2 + 26 + 9 + self.body.height() + row)
 
     def _act(self, callback):
-        self.close()
-        callback()
+        # An action can replace this card in place (download, then install).
+        if callback() is not False:
+            self.close()
 
     def enterEvent(self, event):
         self.timer.stop()
@@ -144,14 +157,14 @@ class NotificationTray(QSystemTrayIcon):
             self.MessageIcon.Warning, self.MessageIcon.Critical))
 
     def notify(self, title, message, *, actions=(), timeout=0, owner=None,
-               warning=False, key=None, pending=False):
+               warning=False, key=None, pending=False, progress=None):
         card = self.pending.pop(key, None)
         if card is None:
             card = Notice(self, owner)
             self.cards.append(card)
         if pending:
             self.pending[key] = card
-        card.set_content(title, message, actions, timeout, warning)
+        card.set_content(title, message, actions, timeout, warning, progress)
         return card
 
     def cancel(self, key):

@@ -112,3 +112,85 @@ def test_multiline_notice_fits_on_first_show(controller):
     QApplication.processEvents()
     assert card.body.verticalScrollBar().maximum() == 0
     assert card.body.height() >= 3 * card.body.fontMetrics().height()
+
+
+def offer(c):
+    import update
+    c._updates_possible = lambda: True
+    c.conf = mock.MagicMock()
+    info = update.UpdateInfo("9.9.9", "WordArc-9.9.9.exe", "https://example.test/test",
+                             "a" * 64, 320 * 1048576, "")
+    c._update_checked(info)
+    return c.tray.cards[0]
+
+
+def test_install_from_card_progress_cancel_and_queued_completion(controller):
+    c = controller
+    card = offer(c)
+    with mock.patch("wordarc.threading.Thread.start") as start:
+        button(card, "Download and install").click()
+        c._update_install()
+        start.assert_called_once()
+        assert c.settings_window is None
+        assert c.tray.cards == [card]
+        c._update_worker.progress.emit(160 * 1048576, 320 * 1048576)
+        assert card.progress.isVisible() and card.progress.value() == 50
+        assert "50%" in card.body.toPlainText()
+        button(card, "Cancel").click()
+        assert c._update_worker._cancel.is_set()
+        c._update_worker.installed.emit("9.9.9", "unused.exe")
+        start.assert_called_once()
+        assert c._pending_install_info is None
+        assert c.tray.cards[0].body.toPlainText() == t("Cancelled.")
+
+
+def test_installer_failure_returns_to_same_card(controller):
+    c = controller
+    card = offer(c)
+    with mock.patch("wordarc.threading.Thread.start"):
+        button(card, "Download and install").click()
+        c._update_worker.progress.emit(100, 100)
+        assert card.body.toPlainText() == t("Verifying the download…")
+        c._update_worker.installed.emit("9.9.9", "unused.exe")
+        assert c._update_handoff_active
+        assert c.tray.cards == [card]
+        c._update_worker.failed.emit("Update failed")
+        assert not c._update_handoff_active
+        assert c._pending_install_info is None
+        assert c.tray.cards == [card]
+        assert card.body.toPlainText() == t("Update failed")
+
+
+def test_source_card_has_no_installer(controller):
+    controller.conf = mock.MagicMock()
+    controller._updates_possible = lambda: False
+    controller._update_checked(mock.Mock(version="9.9.9", size=10))
+    card, = controller.tray.cards
+    assert button(card, "Updates")
+    assert t("Download and install") not in [b.text() for b in card.findChildren(QPushButton)]
+
+
+def test_card_download_checks_file_before_setup(controller, tmp_path):
+    import hashlib
+    import io
+    import update
+    c = controller
+    card = offer(c)
+    data = b"x" * 1048576
+    c._available_update.size = len(data)
+    c._available_update.sha256 = hashlib.sha256(data).hexdigest()
+    response = io.BytesIO(data)
+    response.headers = {}
+    dest = tmp_path / "dummy.exe"
+    with mock.patch.object(update, "setup_temp_path", return_value=dest), \
+         mock.patch.object(update.urllib.request, "urlopen", return_value=response), \
+         mock.patch.object(update, "spawn_setup") as setup, \
+         mock.patch.object(c, "_quit_for_update") as quit_app:
+        button(card, "Download and install").click()
+        c._update_thread.join(4)
+        QApplication.processEvents()
+        c._update_thread.join(4)
+        QApplication.processEvents()
+        assert dest.read_bytes() == data
+        setup.assert_called_once_with(dest, version="9.9.9", sha256=hashlib.sha256(data).hexdigest())
+        quit_app.assert_called_once()

@@ -220,6 +220,7 @@ class _UpdateWorker(QObject):
     checked = pyqtSignal(object)        # UpdateInfo or None (already latest)
     failed = pyqtSignal(str)
     progress = pyqtSignal(int, int)     # bytes done, bytes total
+    cancelled = pyqtSignal()
     installed = pyqtSignal(str, str)    # version, new exe path
 
     def __init__(self, current, parent=None):
@@ -245,14 +246,15 @@ class _UpdateWorker(QObject):
 
     def install(self, info):
         import update as update_mod
-        dest = update_mod.setup_temp_path(info.version)
         try:
+            dest = update_mod.setup_temp_path(info.version)
             update_mod.download(info, dest, progress=self._progress,
                                 cancel=self._cancel)
         except update_mod.UpdateError as exc:
             if str(exc) == "cancelled":
                 logging.getLogger("wordarc.update").info(
                     "update download cancelled")
+                self.cancelled.emit()
                 return
             self.failed.emit(str(exc))
             return
@@ -391,7 +393,7 @@ class WordArc:
         self.tray.activated.connect(self._tray_clicked)
         # Run once per launch, after the event loop has had time to paint.
         self._update_thread = None
-        self._update_cancel = threading.Event()
+        self._pending_install_info = None
         self._update_timer = QTimer()
         self._update_timer.setSingleShot(True)
         self._update_timer.timeout.connect(self._update_startup_check)
@@ -1879,6 +1881,8 @@ class WordArc:
         self._run_update_check(tray=False)
 
     def _run_update_check(self, tray):
+        if getattr(self, "_pending_install_info", None) is not None:
+            return
         if getattr(self, "_active_update_check", None) is not None:
             return
         if self._update_thread is not None and self._update_thread.is_alive():
@@ -1890,6 +1894,8 @@ class WordArc:
             return
         if not tray and hasattr(self, "_update_timer"):
             self._update_timer.stop()
+        if not tray and hasattr(self, "tray"):
+            self.tray.cancel("update")
         self._update_manual = not tray
         if not tray and self.settings_window is not None:
             self.settings_window.show_update_checking()
@@ -1943,55 +1949,99 @@ class WordArc:
                 self.tray.notify(t("Updates"), t("You are on the newest version ({version}).",
                                  version=BRAND.version), owner=window, timeout=5000)
             else:
+                actions = [(t("Updates"), self._open_updates)]
+                if self._updates_possible():
+                    actions.append((t("Download and install"), self._update_install))
                 self.tray.notify(t("Update available"),
                                  t("New version {version} is ready to download ({size} MB).",
                                    version=info.version, size=max(1, round(info.size / 1048576))),
-                                 actions=[(t("Updates"), self._open_updates)],
+                                 actions=actions, key="update", pending=True,
                                  owner=window, timeout=20000)
 
     def _update_failed(self, message):
         self._update_handoff_active = False
+        installing = getattr(self, "_pending_install_info", None) is not None
+        self._pending_install_info = None
         window = self.settings_window
         translated = t(message)
         if window is not None:
             window.show_update_error(translated)
-        if window is None or not getattr(self, "_update_manual", False):
-            self.tray.notify(t("Update failed"), translated, owner=window,
+        if installing or window is None or not getattr(self, "_update_manual", False):
+            self.tray.notify(t("Update failed"), translated, owner=window, key="update",
                              warning=True, timeout=8000)
 
     def _update_install(self):
-        if getattr(self, "_update_handoff_active", False):
-            return
+        if (getattr(self, "_update_handoff_active", False)
+                or getattr(self, "_pending_install_info", None) is not None
+                or getattr(self, "_active_update_check", None) is not None):
+            return False
         window = self.settings_window
-        info = getattr(window, "_update_info", None) if window else None
+        info = getattr(self, "_available_update", None) or getattr(window, "_update_info", None)
         if info is None or not self._updates_possible():
             return
         self._update_manual = True
         self._available_update = None
         self._pending_install_info = info
+        self._update_bytes = (0, info.size)
         worker = _UpdateWorker(BRAND.version)
         worker.progress.connect(self._update_progress)
         worker.failed.connect(self._update_failed)
+        worker.cancelled.connect(self._download_cancelled)
         worker.installed.connect(self._update_installed)
         self._update_worker = worker
         self._update_thread = threading.Thread(target=worker.install,
                                                args=(info,), daemon=True)
-        self._update_thread.start()
+        self.tray.notify(t("Update"), self._download_text(0, info.size),
+                         actions=[(t("Cancel"), self._update_cancel_download)],
+                         key="update", pending=True, owner=window, progress=0)
         if window is not None:
-            window.show_update_installing()
+            window.show_update_progress(0, info.size)
+        self._update_thread.start()
+        return False  # keep the progress card open
 
     def _update_cancel_download(self):
-        worker = getattr(self, "_update_worker", None)
-        if worker is not None:
-            worker.cancel()
+        if getattr(self, "_update_handoff_active", False):
+            return
+        if getattr(self, "_pending_install_info", None) is not None:
+            self._update_worker.cancel()
+        else:
+            self._available_update = None
+            self.tray.cancel("update")
+            if self.settings_window is not None:
+                self.settings_window.show_update_current()
+
+    def _download_cancelled(self):
+        info = self._pending_install_info
+        self._pending_install_info = None
+        self._available_update = info
         if self.settings_window is not None:
-            self.settings_window.show_update_current()
+            self.settings_window.show_update_available(info)
+        self.tray.notify(t("Update"), t("Cancelled."), key="update", timeout=4000)
+
+    @staticmethod
+    def _download_text(done, total):
+        percent = min(100, int(done * 100 / total)) if total else 0
+        return f"{percent}%  ·  " + t("Downloading update… {done} / {total} MB",
+                                    done=round(done / 1048576), total=round(total / 1048576))
 
     def _update_progress(self, done, total):
+        self._update_bytes = (done, total)
+        card = self.tray.pending.get("update")
+        if card is not None:
+            if total and done == total:
+                card.body.setPlainText(t("Verifying the download…"))
+            else:
+                card.body.setPlainText(self._download_text(done, total))
+            card.progress.setValue(min(100, int(done * 100 / total)) if total else 0)
         if self.settings_window is not None:
             self.settings_window.show_update_progress(done, total)
 
     def _update_installed(self, version, new_exe):
+        # Cancel may have crossed the queued completion signal during hashing.
+        worker = getattr(self, "_update_worker", None)
+        if isinstance(worker, _UpdateWorker) and worker._cancel.is_set():
+            self._download_cancelled()
+            return
         self._update_handoff_active = True
         window = self.settings_window
         if window is not None:
@@ -2000,6 +2050,9 @@ class WordArc:
         if info is None or info.version != version:
             self._update_failed(t("Update failed"))
             return
+        if hasattr(self, "tray"):
+            self.tray.notify(t("Update"), t("Preparing installation. Approve the Windows permission request; this window stays open until setup is ready."),
+                             key="update", pending=True, owner=window)
         worker = _SetupWorker(new_exe, info)
         worker.ready.connect(self._quit_for_update)
         worker.failed.connect(self._update_failed)
@@ -2036,7 +2089,11 @@ class WordArc:
                 self.conf, launch_command(), meeting_command(), self.meetings,
                 tts=getattr(self, "tts", None),
             )
-            if getattr(self, "_available_update", None) is not None:
+            if getattr(self, "_update_handoff_active", False):
+                self.settings_window.show_update_handoff()
+            elif getattr(self, "_pending_install_info", None) is not None:
+                self.settings_window.show_update_progress(*self._update_bytes)
+            elif getattr(self, "_available_update", None) is not None:
                 self.settings_window.show_update_available(self._available_update)
             self.settings_window.recording_requested.connect(self._window_record)
             self.settings_window.screenshot_requested.connect(
