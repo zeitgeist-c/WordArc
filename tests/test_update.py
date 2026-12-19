@@ -338,6 +338,38 @@ class LifecycleTests(unittest.TestCase):
         # old stamp -> run
         controller._run_update_check.assert_called_once_with(tray=True)
 
+    def test_portable_skips_startup_update_and_manual_check_opens_release_page(self):
+        import wordarc
+
+        controller = self._controller()
+        with mock.patch.object(wordarc.cfg, "PORTABLE_ROOT", Path("portable")), \
+             mock.patch.object(wordarc, "QTimer") as timer, \
+             mock.patch.object(update, "check_for_update") as query, \
+             mock.patch("PyQt6.QtGui.QDesktopServices.openUrl") as open_url:
+            controller._schedule_startup_update_check()
+            controller._update_startup_check()
+            controller._run_update_check(tray=True)
+            controller._run_update_check(tray=False)
+            open_url.assert_not_called()
+            controller._update_check()
+        timer.assert_not_called()
+        query.assert_not_called()
+        open_url.assert_called_once()
+        self.assertEqual(open_url.call_args.args[0].toString(),
+                         f"https://github.com/{update.RELEASE_REPO}/releases/latest")
+        self.assertIsNone(controller._update_thread)
+
+    def test_nonportable_schedules_automatic_update_check(self):
+        import wordarc
+
+        controller = self._controller()
+        with mock.patch.object(wordarc.cfg, "PORTABLE_ROOT", None), \
+             mock.patch.object(wordarc, "QTimer") as timer:
+            controller._schedule_startup_update_check()
+        timer.return_value.setSingleShot.assert_called_once_with(True)
+        timer.return_value.timeout.connect.assert_called_once_with(controller._update_startup_check)
+        timer.return_value.start.assert_called_once_with(2500)
+
     def test_real_worker_failure_reaches_gui_thread_and_allows_retry(self):
         import time
         from PyQt6.QtWidgets import QApplication
@@ -402,12 +434,12 @@ class LifecycleTests(unittest.TestCase):
         controller._update_checked(info)
         window.show_update_available.assert_called_once_with(info)
         controller.tray.showMessage.assert_not_called()
-        self.assertIs(controller.tray.notify.call_args.kwargs["owner"], window)
+        self.assertNotIn("owner", controller.tray.notify.call_args.kwargs)
 
         controller.settings_window = None
         controller._update_checked(info)
         self.assertIn("9.9.9", controller.tray.notify.call_args.args[1])
-        self.assertIsNone(controller.tray.notify.call_args.kwargs["owner"])
+        self.assertNotIn("owner", controller.tray.notify.call_args.kwargs)
         self.assertEqual(controller.conf["update_last_check"], "")
 
     def test_startup_latest_and_failure_are_distinct(self):

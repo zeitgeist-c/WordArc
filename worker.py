@@ -30,6 +30,7 @@ class Pipeline(QObject):
     stage = pyqtSignal(str, str)  # progress line, operation id
     finished = pyqtSignal(str, str, str, str)  # raw, final, warning, operation id
     failed = pyqtSignal(str, str)  # message, operation id
+    recovered = pyqtSignal(str, str)  # actual WAV path, operation id
     cancelled = pyqtSignal(str)
 
     def __init__(self, conf, parent=None):
@@ -44,6 +45,8 @@ class Pipeline(QObject):
 
     def run(self, wav_path, duration, rms_values=(), operation_id="", auto_paste=None):
         if self.busy:
+            self._recover(wav_path, operation_id)
+            self.cancelled.emit(operation_id)
             return
         self._stop.clear()
         self._thread = threading.Thread(
@@ -73,6 +76,8 @@ class Pipeline(QObject):
         live capture to this job: it is only dropped once the job resolves.
         """
         if self.busy:
+            self._recover(wav_path, operation_id)
+            self.cancelled.emit(operation_id)
             return
         self._stop.clear()
         self._thread = threading.Thread(
@@ -125,20 +130,25 @@ class Pipeline(QObject):
         )
         return client, keys, uses_cloud, started
 
+    def _recover(self, wav_path, operation_id):
+        if wav_path and os.path.isfile(wav_path):
+            kept = cfg.rescue_recording(wav_path, "dictation") or wav_path
+            self.recovered.emit(str(kept), operation_id)
+            return kept
+
     def _fail(self, exc, uses_cloud, client, keys, operation_id,
               wav_path=None):
         """Report a pipeline failure; return the path now owning the audio.
 
         A processing failure keeps the take: first tried in the rescue
         folder, and in place when filing away fails. The caller must not
-        discard a path this returns. Cancellation returns None (the take is
-        thrown away on purpose); silence and hallucination skips never reach
-        here.
+        discard a path this returns, even on cancellation.
         """
         conf = self.conf
         if isinstance(exc, (api.Cancelled, localspeech.Cancelled)):
+            kept = self._recover(wav_path, operation_id)
             self.cancelled.emit(operation_id)
-            return None
+            return kept
         if isinstance(exc, (api.ApiError, localspeech.LocalSpeechError,
                             paste.PasteError)):
             _log.warning("pipeline failed (%s)", type(exc).__name__)
@@ -150,17 +160,12 @@ class Pipeline(QObject):
                     and isinstance(exc, api.ApiError)):
                 conf.record_api_attempt(client.active_slot, len(keys))
             message = str(exc)
-            if wav_path and isinstance(exc, (api.ApiError,
-                                            localspeech.LocalSpeechError)):
+            if wav_path:
                 # The take was captured but could not be processed: keep the
                 # audio so it can be reprocessed, and say where it is. A
                 # silence or hallucination skip is not a processing failure,
                 # so those keep discarding the take as before.
-                kept = cfg.rescue_recording(wav_path, "dictation")
-                if kept is None and os.path.exists(wav_path):
-                    # Filing away failed (full disk, permissions): the only
-                    # copy must not be deleted — keep it where it is.
-                    kept = wav_path
+                kept = self._recover(wav_path, operation_id)
                 if kept:
                     message = (
                         f"{message}\n"
@@ -176,17 +181,17 @@ class Pipeline(QObject):
         _log.exception("unexpected pipeline error")
         traceback.print_exc()
         message = t("Unexpected error: {error}", error=exc)
-        if wav_path and os.path.exists(wav_path):
-            # An unexpected failure must not delete the only copy either.
+        kept = self._recover(wav_path, operation_id)
+        if kept:
             message = (
                 f"{message}\n"
                 + t('Audio kept: {path}. '
                     'Reprocess it from {tab}.',
-                    path=wav_path,
+                    path=kept,
                     tab=t('Audio file'))
             )
             self.failed.emit(message, operation_id)
-            return wav_path
+            return kept
         self.failed.emit(message, operation_id)
         return None
 
@@ -305,9 +310,7 @@ class Pipeline(QObject):
                              exc.status, exc.category)
                 print(f"wordarc: cleanup failed: {exc}", file=sys.stderr)
                 if wav_path and os.path.exists(wav_path):
-                    rescued = cfg.rescue_recording(wav_path, "dictation")
-                    if rescued is None:
-                        rescued = wav_path
+                    rescued = self._recover(wav_path, operation_id)
                     if rescued:
                         warning = (
                             f"{warning}\n"

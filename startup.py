@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 import sys
 
-from brand import BRAND
+from brand import BRAND, portable_root
+
+PORTABLE_DATA_ROOT = portable_root()
 
 try:
     import winreg
@@ -35,7 +37,7 @@ def launch_command() -> str:
 
 def ensure_current_command() -> bool:
     """Upgrade an existing enabled Run entry without enabling a disabled one."""
-    if os.name != "nt" or winreg is None:
+    if PORTABLE_DATA_ROOT is not None or os.name != "nt" or winreg is None:
         return False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
@@ -51,7 +53,7 @@ def ensure_current_command() -> bool:
 
 
 def is_enabled() -> bool:
-    if os.name != "nt" or winreg is None:
+    if PORTABLE_DATA_ROOT is not None or os.name != "nt" or winreg is None:
         return False
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
@@ -64,6 +66,8 @@ def is_enabled() -> bool:
 
 
 def set_enabled(enabled: bool, command: str | None = None) -> None:
+    if PORTABLE_DATA_ROOT is not None:
+        return
     if os.name != "nt" or winreg is None:
         raise StartupError("Windows startup settings are unavailable")
     try:

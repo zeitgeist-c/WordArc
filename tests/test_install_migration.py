@@ -42,8 +42,10 @@ class IssLayoutTests(unittest.TestCase):
 
     def test_single_inner_exe_no_version_in_name(self):
         body = iss_text()
-        self.assertIn('Source: "..\\dist\\inner\\WordArc.exe"', body)
-        self.assertIn('DestDir: "{app}"', body)
+        self.assertIn('#define WordArcAppBinary "..\\dist\\inner\\WordArc.exe"', body)
+        self.assertIn('Source: "{#WordArcAppBinary}"; DestDir: "{app}"', body)
+        self.assertIn('DestDir: "{app}\\helpers"', body)
+        self.assertIn('DestDir: "{app}\\native\\whisper-vulkan"', body)
         self.assertNotIn("WordArc-{#AppVersion}.exe\"; DestDir", body)
 
     def test_shortcuts_come_from_setup(self):

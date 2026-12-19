@@ -29,22 +29,31 @@ def button(card, label):
     return next(b for b in card.findChildren(QPushButton) if b.text() == t(label))
 
 
-@pytest.mark.parametrize("source", ["image", "selection"])
+@pytest.mark.parametrize("source", ["image", "selection", "explain", "summarize"])
 def test_translation_reuses_corner_and_only_copies_on_click(controller, source):
     c = controller
     with mock.patch.object(QApplication, "clipboard") as clipboard:
         if source == "image":
             c._on_screenshot_translate_started()
-        else:
+        elif source == "selection":
             c._on_selection_busy("translate")
+        else:
+            c._on_selection_busy(source)
         card, = c.tray.cards
         corner = card.geometry().bottomRight()
-        assert card.body.toPlainText() == t("Translating…")
+        if source in ("image", "selection"):
+            assert card.body.toPlainText() == t("Translating…")
+        elif source == "explain":
+            assert card.body.toPlainText() == t("Explain") + "…"
+        else:
+            assert card.body.toPlainText() == t("Summarize") + "…"
         value = "<b>merhaba</b>\n" + "metin " * 800
         if source == "image":
             c._on_screenshot_translate(value)
-        else:
+        elif source == "selection":
             c._on_selection_result("translate", value)
+        else:
+            c._on_selection_result(source, value)
         QApplication.processEvents()
         assert c.tray.cards == [card]
         assert card.geometry().bottomRight() == corner
@@ -60,6 +69,20 @@ def test_translation_reuses_corner_and_only_copies_on_click(controller, source):
         copy.click()
         clipboard.return_value.setText.assert_called_once_with(value)
         assert not c.tray.cards
+
+
+def test_empty_selection_action_shows_warning_in_corner(controller):
+    c = controller
+    for kind in ("translate", "explain", "summarize"):
+        c._on_selection_busy(kind)
+        card, = c.tray.cards
+        c._on_selection_result(kind, "   ")
+        QApplication.processEvents()
+        assert c.tray.cards == [card]
+        assert card.body.toPlainText() == t("Could not read the selection.")
+        assert card.timer.isActive()
+        card.close()
+        QApplication.processEvents()
 
 
 def test_parallel_notices_and_capture(controller):
@@ -80,6 +103,26 @@ def test_parallel_notices_and_capture(controller):
     assert not c.tray.cards
 
 
+def test_interrupted_dictation_opens_own_folder_or_dismisses(controller, tmp_path):
+    folder = tmp_path / "Yarım kayıtlar"
+    folder.mkdir()
+    path = folder / "take.wav"
+    path.touch()
+    with mock.patch("PyQt6.QtGui.QDesktopServices.openUrl", return_value=True) as op:
+        controller._notify_dictation(t("Cancelled."), path)
+        card, = controller.tray.cards
+        assert card.timeout == 30000 and card.timer.isActive()
+        assert str(path) in card.body.toPlainText()
+        card.findChild(QPushButton, "dismiss").click()
+        assert not controller.tray.cards
+        op.assert_not_called()
+        controller._notify_dictation("device lost", path)
+        button(controller.tray.cards[0], "Open the folder").click()
+        op.assert_called_once()
+        assert Path(op.call_args.args[0].toLocalFile()) == folder
+        assert not controller.tray.cards
+
+
 def test_recording_actions_keep_per_stream_path(controller, tmp_path):
     paths = [tmp_path / "bir video.mp4", tmp_path / "iki video.mkv"]
     for path in paths:
@@ -94,12 +137,27 @@ def test_recording_actions_keep_per_stream_path(controller, tmp_path):
         assert [Path(call.args[0].toLocalFile()) for call in op.call_args_list] == [paths[0], tmp_path]
 
 
-def test_active_owner_and_background_use_different_bounds(controller):
-    owner = QWidget()
-    owner.setGeometry(30, 30, 500, 360)
-    with mock.patch.object(owner, "isActiveWindow", return_value=True):
-        card = controller.tray.notify("Updates", "OK", owner=owner)
-        assert owner.geometry().contains(card.geometry())
+def test_notifications_stay_on_tray_screen_corner(controller):
+    from PyQt6.QtCore import QRect
+    from PyQt6.QtGui import QScreen
+    screens = QApplication.screens()
+    primary = QApplication.primaryScreen()
+    other = mock.Mock(spec=QScreen)
+    other.availableGeometry.return_value = QRect(-1920, 0, 1920, 1032)
+    with mock.patch.object(controller.tray, "geometry", return_value=QRect()), \
+         mock.patch.object(QApplication, "screens", return_value=screens + [other]), \
+         mock.patch.object(QApplication, "screenAt", return_value=other):
+        card = controller.tray.notify("Updates", "OK")
+        assert card.geometry().right() == primary.availableGeometry().right() - 14
+        card.close()
+    tray_screen = mock.Mock(spec=QScreen)
+    tray_screen.availableGeometry.return_value = QRect(100, 50, 900, 700)
+    with mock.patch.object(controller.tray, "geometry", return_value=QRect(950, 740, 24, 24)), \
+         mock.patch.object(QApplication, "screens", return_value=screens + [tray_screen]), \
+         mock.patch.object(QApplication, "screenAt", return_value=tray_screen):
+        card = controller.tray.notify("Updates", "OK")
+        assert card.geometry().right() == tray_screen.availableGeometry().right() - 14
+        assert card.geometry().bottom() == tray_screen.availableGeometry().bottom() - 14
         card.close()
     controller.tray.showMessage("WordArc", "Hello")
     card, = controller.tray.cards

@@ -10,7 +10,7 @@ import sys
 @dataclass(frozen=True)
 class BrandIdentity:
     name: str = "WordArc"
-    version: str = "0.14.2"
+    version: str = "0.14.3"
     slug: str = "wordarc"
     executable: str = "wordarc.exe"
     data_directory: str = "WordArc"
@@ -48,6 +48,29 @@ def resource_path(*parts: str) -> Path:
     """Resolve project assets both from source and a PyInstaller bundle."""
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     return root.joinpath(*parts)
+
+
+def portable_root() -> Path | None:
+    """Locate the explicit portable marker shipped beside the frozen program."""
+    if not getattr(sys, "frozen", False):
+        return None
+    root = Path(sys.executable).resolve().parent
+    return root if (root / "WordArc.portable").is_file() else None
+
+
+def installation_root() -> Path | None:
+    """Return the managed Program Files root, never a source or portable folder."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False) or portable_root() is not None:
+        return None
+    from update_protocol import install_directory
+
+    try:
+        root = install_directory().resolve()
+        if Path(sys.executable).resolve() == root / "WordArc.exe":
+            return root
+    except (OSError, RuntimeError):
+        pass
+    return None
 
 
 def brand_asset(filename: str) -> Path:

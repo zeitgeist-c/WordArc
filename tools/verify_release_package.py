@@ -1,14 +1,16 @@
 """Verify the setup delivery and the frozen app inside it.
 
 Layout since the Inno Setup migration:
-  release/WordArc-X.Y.Z.exe  -- the Inno installer (the only release asset)
+  release/WordArc-X.Y.Z.exe  -- the Inno installer
+  release/WordArc-X.Y.Z-portable.zip  -- the portable archive, verified by build_portable.py
   dist/inner/WordArc.exe  -- the frozen app, fixed name, packed by Inno
 
-The current setup is the only release asset. Older packages may remain in dist/.
+Older packages may remain in dist/.
 User data (%APPDATA%/WordArc, %LOCALAPPDATA%/WordArc: recordings,
 meetings, models) is outside the installer and is asserted as preserved
 by tests/test_install_migration.py on the .iss source.
 """
+import argparse
 import hashlib
 import marshal
 import time
@@ -40,8 +42,12 @@ def normalized(code):
 
 def main():
     root = Path(__file__).resolve().parents[1]
-    setup = root / "release" / f"{BRAND.name}-{BRAND.version}.exe"
-    inner = root / "dist" / "inner" / "WordArc.exe"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--setup', type=Path, default=root / "release" / f"{BRAND.name}-{BRAND.version}.exe")
+    parser.add_argument('--inner', type=Path, default=root / "dist" / "inner" / "WordArc.exe")
+    parser.add_argument('--cuda', action='store_true')
+    args = parser.parse_args()
+    setup, inner = args.setup.resolve(), args.inner.resolve()
     assert setup.is_file(), "missing setup delivery"
     assert inner.is_file(), "missing inner frozen app"
     # Only the selected installer is uploaded. Check its Inno metadata
@@ -81,7 +87,7 @@ def main():
             assert 'vulkan-1.dll' not in dependencies and 'ggml-vulkan.dll' not in dependencies, 'CPU rescue depends on Vulkan'
     # Data-file layout prefix used by the TTS and CUDA checks below.
     toc_slashes = {name.replace('\\', '/') for name in reader.toc}
-    if '--cuda' in sys.argv:
+    if args.cuda:
         import cuda_runtime
         # CUDA is on-demand since 0.10: the frozen app must NOT carry the
         # 2 GB NVIDIA tree; the download pins ride along instead.
@@ -124,7 +130,8 @@ def main():
     assert "cv2" in archive.toc, "missing OpenCV runtime"
     assert any("winrt" in name for name in archive.toc), "missing WinRT OCR fallback"
     assert "vulkan_runtime" in archive.toc, "missing engine discovery/repair module"
-    for name in ("engine_discovery", "engine_scan_ui", "speech_sources", "engine_scan_diagnostic", "update_protocol", "installation_check"):
+    for name in ("engine_discovery", "engine_scan_ui", "speech_sources", "engine_scan_diagnostic",
+                 "update_protocol", "update_session_cleanup", "update_file_disposal", "installation_check"):
         assert name in archive.toc, f"missing engine scan module: {name}"
         source = compile((root / (name + '.py')).read_bytes(), name + '.py', 'exec', dont_inherit=True)
         assert normalized(source) == normalized(archive.extract(name)), f'outdated engine scan source: {name}'

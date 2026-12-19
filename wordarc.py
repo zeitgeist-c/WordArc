@@ -15,6 +15,7 @@ Usage:
 
 import ctypes
 import getpass
+import hashlib
 import logging
 import os
 import subprocess
@@ -73,9 +74,31 @@ from settings_ui import SettingsWindow, WindowView, install_qt_translator  # noq
 import worker  # noqa: E402
 from worker import Pipeline  # noqa: E402
 
+def _portable_instance_suffix(root: Path | None) -> str:
+    if root is None:
+        return ""
+    # Windows can expose the same directory through distinct local and SMB
+    # paths. Prefer the volume and file IDs when the filesystem supplies both.
+    try:
+        identity = root.stat()
+    except OSError:
+        identity = None
+    if identity and identity.st_dev and identity.st_ino:
+        key = f"directory:{identity.st_dev}:{identity.st_ino}".encode("ascii")
+    else:
+        canonical = os.path.normcase(os.fspath(root.resolve()))
+        key = b"path:" + os.fsencode(canonical)
+    token = hashlib.sha256(key).hexdigest()[:32]
+    return f"-portable-{token}"
+
+
+_PORTABLE_INSTANCE_SUFFIX = _portable_instance_suffix(cfg.PORTABLE_ROOT)
 SERVER_NAME = BRAND.ipc_name(getpass.getuser())
 LEGACY_SERVER_NAME = BRAND.legacy_ipc_name(getpass.getuser())
-SERVER_NAMES = (SERVER_NAME, LEGACY_SERVER_NAME)
+if _PORTABLE_INSTANCE_SUFFIX:
+    SERVER_NAMES = (SERVER_NAME + _PORTABLE_INSTANCE_SUFFIX,)
+else:
+    SERVER_NAMES = (SERVER_NAME, LEGACY_SERVER_NAME)
 
 # Flag the replacement process carries after an in-app restart. The old
 # instance is still quitting while the child boots, so the child must not
@@ -110,7 +133,7 @@ def _restart_args(argv):
 # instant: neither finds the other's socket, and both go on to serve. A named
 # mutex decides the owner instead. "Local\" keeps it to this logon session, the
 # same reach the sockets have.
-SINGLETON_MUTEX = f"Local\\{BRAND.slug}-single-instance"
+SINGLETON_MUTEX = f"Local\\{BRAND.slug}-single-instance{_PORTABLE_INSTANCE_SUFFIX}"
 ERROR_ALREADY_EXISTS = 183
 _instance_mutex = None
 
@@ -338,6 +361,8 @@ class WordArc:
         self.live_timer.setInterval(200)
         self.live_timer.timeout.connect(self._live_poll)
         self.pipeline.stage.connect(self._on_dictation_stage)
+        self.pipeline.recovered.connect(self._remember_dictation)
+        self.pipeline.cancelled.connect(self._on_pipeline_cancelled)
         self.pipeline.finished.connect(self._on_finished)
         self.pipeline.failed.connect(self._on_error)
         self.meeting_recorder.levels.connect(self._on_meeting_levels)
@@ -391,13 +416,9 @@ class WordArc:
         from notifications import NotificationTray
         self.tray = NotificationTray()
         self.tray.activated.connect(self._tray_clicked)
-        # Run once per launch, after the event loop has had time to paint.
         self._update_thread = None
         self._pending_install_info = None
-        self._update_timer = QTimer()
-        self._update_timer.setSingleShot(True)
-        self._update_timer.timeout.connect(self._update_startup_check)
-        self._update_timer.start(2500)
+        self._schedule_startup_update_check()
         self.screenshot_controller = screenshot_capture.ScreenshotController(
             self.conf, self.settings_window)
         self.screenshot_controller.failed.connect(self._on_screenshot_failed)
@@ -829,34 +850,33 @@ class WordArc:
                                   QSystemTrayIcon.MessageIcon.Warning, 5000)
 
     def _on_selection_result(self, kind, text):
-        if kind == "translate":
-            self._translation_result("selection", text)
-            return
-        self._cancel_selection_notice()
-        titles = {"explain": t("Explain"), "summarize": t("Summarize")}
-        dialog = selection_bar.SelectionResultDialog(titles.get(kind, t("Translate")), text)
-        anchor = self.selection_controller.popup_rect()
-        if anchor is not None:
-            dialog.position_near(anchor)
-        dialog.exec()
+        titles = {"translate": t("Translation"), "explain": t("Explain"),
+                  "summarize": t("Summarize")}
+        self._result_notice("selection", titles.get(kind, t("Translation")),
+                            text)
 
     def _on_selection_busy(self, kind):
-        if kind == "translate":
-            self.tray.notify(t("Translation"), t("Translating…"), key="selection", pending=True)
-        else:
-            self.tray.notify(BRAND.name, (t("Explain") if kind == "explain" else t("Summarize")) + "…",
-                             key="selection", pending=True, timeout=3000)
+        # Every action shares the translation card: same corner, same shape,
+        # same Close/Copy actions. Only the heading names the action.
+        busy = {"translate": (t("Translation"), t("Translating…")),
+                "explain": (t("Explain"), t("Explain") + "…"),
+                "summarize": (t("Summarize"), t("Summarize") + "…")}
+        title, message = busy.get(kind, busy["translate"])
+        self.tray.notify(title, message, key="selection", pending=True)
 
     def _on_screenshot_translate_started(self):
         self.tray.notify(t("Translation"), t("Translating…"), key="image", pending=True)
 
     def _translation_result(self, key, text):
+        self._result_notice(key, t("Translation"), text)
+
+    def _result_notice(self, key, title, text):
         if not text or not text.strip():
-            self.tray.notify(t("Translation"), t("No readable text found in the capture.")
+            self.tray.notify(title, t("No readable text found in the capture.")
                              if key == "image" else t("Could not read the selection."),
                              key=key, timeout=5000, warning=True)
             return
-        self.tray.notify(t("Translation"), text, key=key, actions=[
+        self.tray.notify(title, text, key=key, actions=[
             (t("Close"), lambda: None),
             (t("Copy"), lambda: QApplication.clipboard().setText(text)),
         ])
@@ -1011,21 +1031,49 @@ class WordArc:
         return t("Audio kept: {path}. Reprocess it from {tab}.",
                  path=path, tab=t("Audio file"))
 
-    def _on_live_stream_error(self, message):
-        self.live_streamer.stop()
-        rescued = cfg.rescue_recording(self.live_streamer.wav_path
-                                       if hasattr(self.live_streamer, "wav_path")
-                                       else "", "live")
-        self.live_streamer.wav_path = ""
-        note = self._rescue_note(rescued)
-        if note:
+    def _remember_dictation(self, path, operation_id):
+        if self.dictation_operation.accepts(operation_id):
+            self._recovered_take = (operation_id, path)
+        elif path and Path(path).is_file():
+            self._notify_dictation(t("Cancelled."), path)
+
+    def _take_recovery(self, operation_id):
+        saved_id, path = getattr(self, "_recovered_take", (None, None))
+        if operation_id == saved_id:
+            self._recovered_take = (None, None)
+            return path
+
+    def _notify_dictation(self, message, path):
+        folder = Path(path).absolute().parent
+        note = self._rescue_note(path)
+        if note not in message:
             message = f"{message}\n{note}"
+        self.tray.notify(t("Dictation"), message, warning=True, timeout=30000,
+                         actions=[(t("Open the folder"),
+                                   lambda: self._open_recording_path(folder))])
+
+    def _interrupt_capture(self, capture, tag, *, cancelled=False):
+        return self._keep_interrupted(capture.cancel(), tag, cancelled=cancelled)
+
+    def _keep_interrupted(self, path, tag, *, cancelled=False):
+        if not isinstance(path, (str, Path)) or not path or not Path(path).is_file():
+            return None
+        kept = cfg.rescue_recording(path, tag) or path
+        if cancelled:
+            self._notify_dictation(t("Cancelled."), kept)
+        return kept
+
+    def _on_pipeline_cancelled(self, operation_id):
+        self._on_error(t("Cancelled."), operation_id)
+
+    def _on_live_stream_error(self, message):
+        rescued = self._interrupt_capture(self.live_streamer, "live")
         session, self.live_session = self.live_session, None
         if session is not None:
             session.cancel()
         self.live_timer.stop()
         self.ticker.stop()
-        self._on_error(message, self.dictation_operation.operation_id)
+        self._on_error(message, self.dictation_operation.operation_id, rescued)
 
     def _live_poll(self):
         session = self.live_session
@@ -1198,22 +1246,11 @@ class WordArc:
         self._live_finisher.failed.connect(self._on_live_failed)
         threading.Thread(target=self._live_finisher.run, daemon=True).start()
 
-    @staticmethod
-    def _drop_path(path):
-        """Delete one finished take's own file; never the shared streamer."""
-        if path:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
-
     def _on_live_ready(self, text, duration, rms_values, operation_id,
                        wav_path=""):
         if not self.dictation_operation.accepts(operation_id):
-            # Stale result while a newer take is finishing: its finisher and
-            # session belong to the new take — touch neither. Only this
-            # take's own file, carried by the signal, is deleted.
-            self._drop_path(wav_path)
+            # Never deliver stale text or touch the newer take's session.
+            self._keep_interrupted(wav_path, "live", cancelled=True)
             return
         self._live_finisher = None
         session, self._finishing_session = self._finishing_session, None
@@ -1232,7 +1269,9 @@ class WordArc:
         if not self.dictation_operation.accepts(operation_id):
             # Stale failure while a newer take is finishing: same rule —
             # the new take's finisher and session stay untouched.
-            self._drop_path(wav_path)
+            kept = self._keep_interrupted(wav_path, "live")
+            if kept:
+                self._notify_dictation(message, kept)
             return
         self._live_finisher = None
         session, self._finishing_session = self._finishing_session, None
@@ -1240,46 +1279,28 @@ class WordArc:
         # movable on Windows) in _stop_live before the finisher ran. The
         # streamer may belong to a newer take now — only this take's own
         # file, carried by the signal, is filed away here.
-        rescued = cfg.rescue_recording(wav_path, "live") if wav_path else None
-        if rescued is None and wav_path and os.path.exists(wav_path):
-            # Filing away failed (full disk, permissions): the only copy
-            # must not be deleted — keep it where it is and report it.
-            rescued = wav_path
-        note = self._rescue_note(rescued or "")
-        if note:
-            message = f"{message}\n{note}"
+        rescued = self._keep_interrupted(wav_path, "live")
         slot, total = self._live_slot(session)
         if total:
             self.conf.record_api_attempt(slot, total)
-        self._on_error(message, operation_id)
+        self._on_error(message, operation_id, rescued)
 
     def cancel(self):
-        """Throw away the current dictation recording."""
+        """Cancel transcription but keep any captured speech."""
         if getattr(self, "_stop_tail_job", None) is not None:
-            # The stop keypress already landed and the post-roll is still
-            # running: drop the take instead of letting the tail close it
-            # and send it to transcription.
             job = self._stop_tail_job
             self._disarm_stop_tail()
-            if job == "live":
-                self._cancel_live()
-                return
-            self._duck_stop()
-            self.ticker.stop()
-            self.recorder.cancel()
-            self.dictation_operation.transition(operation.State.CANCELLED)
-            self.dictation_operation.transition(operation.State.IDLE)
-            self.overlay.dismiss()
-            self._set_state(IDLE)
+            live = job == "live"
+        elif not self.recording:
             return
-        if not self.recording:
-            return
-        if self._live_engine():
+        else:
+            live = self._live_engine()
+        if live:
             self._cancel_live()
             return
         self._duck_stop()
         self.ticker.stop()
-        self.recorder.cancel()
+        self._interrupt_capture(self.recorder, "dictation", cancelled=True)
         self.dictation_operation.transition(operation.State.CANCELLED)
         self.dictation_operation.transition(operation.State.IDLE)
         self.overlay.dismiss()
@@ -1296,7 +1317,7 @@ class WordArc:
         session, self.live_session = self.live_session, None
         if session is not None:
             session.cancel()
-        self.live_streamer.cancel()
+        self._interrupt_capture(self.live_streamer, "live", cancelled=True)
         self._finishing_session = None
         self.dictation_operation.transition(operation.State.CANCELLED)
         self.dictation_operation.transition(operation.State.IDLE)
@@ -1307,6 +1328,10 @@ class WordArc:
         self.overlay.push_level(level)
 
     def _tick(self):
+        capture = self.live_streamer if self.live_session is not None else self.recorder
+        capture.check_input()
+        if self.state != RECORDING:
+            return
         seconds = self.elapsed.elapsed() / 1000.0
         self.overlay.set_seconds(seconds)
         if self.live_session is not None and self.live_session.limit_hit.is_set():
@@ -1529,10 +1554,12 @@ class WordArc:
             # a rejected key otherwise looks exactly like working dictation.
             message = t("Copied raw, cleanup failed: {error}", error=warning.splitlines()[0]) if not self.conf["auto_paste"] else t("Pasted raw, cleanup failed: {error}", error=warning.splitlines()[0])
             self.overlay.show_warning(message)
-            self.tray.showMessage(
-                t("WordArc: cleanup failed"), warning,
-                QSystemTrayIcon.MessageIcon.Warning, 10000,
-            )
+            path = self._take_recovery(operation_id)
+            if path:
+                self._notify_dictation(warning, path)
+            else:
+                self.tray.showMessage(t("WordArc: cleanup failed"), warning,
+                                      QSystemTrayIcon.MessageIcon.Warning, 10000)
         else:
             action = t("Pasted") if self.conf["auto_paste"] else t("Copied")
             self.overlay.show_done(
@@ -1543,10 +1570,10 @@ class WordArc:
     def _on_recorder_error(self, message):
         """Report a microphone failure through the dictation operation."""
         self.ticker.stop()
-        self.recorder.cancel()
-        self._on_error(message)
+        path = self._interrupt_capture(self.recorder, "dictation")
+        self._on_error(message, path=path)
 
-    def _on_error(self, message, operation_id=""):
+    def _on_error(self, message, operation_id="", path=None):
         if operation_id and not self.dictation_operation.accepts(operation_id):
             return
         # Recorder/connection failures end dictation too: bring the volume
@@ -1556,7 +1583,12 @@ class WordArc:
                                                operation.State.PROCESSING):
             self.dictation_operation.transition(operation.State.FAILED)
             self.dictation_operation.transition(operation.State.IDLE)
-        self._report(message, self.overlay)
+        path = path or self._take_recovery(operation_id)
+        if path:
+            self.overlay.show_error(message.splitlines()[0] if message else t("Dictation"))
+            self._notify_dictation(message, path)
+        else:
+            self._report(message, self.overlay)
         self._set_state(IDLE)
         if self.settings_window is not None:
             self.settings_window.set_recording_state("dictation", IDLE, message)
@@ -1851,10 +1883,20 @@ class WordArc:
 
     def _updates_possible(self):
         """Update flow needs a real installed exe, not a source checkout."""
-        return bool(getattr(sys, "frozen", False))
+        from brand import installation_root
+        return cfg.PORTABLE_ROOT is None and installation_root() is not None
+
+    def _schedule_startup_update_check(self):
+        if cfg.PORTABLE_ROOT is not None:
+            return
+        # Run once per launch, after the event loop has had time to paint.
+        self._update_timer = QTimer()
+        self._update_timer.setSingleShot(True)
+        self._update_timer.timeout.connect(self._update_startup_check)
+        self._update_timer.start(2500)
 
     def _update_startup_check(self):
-        if not getattr(self, "_quitting", False):
+        if cfg.PORTABLE_ROOT is None and not getattr(self, "_quitting", False):
             self._run_update_check(tray=True)
 
     def _open_updates(self):
@@ -1878,9 +1920,14 @@ class WordArc:
             QTimer.singleShot(0, lambda: parent.ensureWidgetVisible(target, 20, 80))
 
     def _update_check(self):
+        if cfg.PORTABLE_ROOT is not None:
+            self._open_updates()
+            return
         self._run_update_check(tray=False)
 
     def _run_update_check(self, tray):
+        if cfg.PORTABLE_ROOT is not None:
+            return
         if getattr(self, "_pending_install_info", None) is not None:
             return
         if getattr(self, "_active_update_check", None) is not None:
@@ -1947,7 +1994,7 @@ class WordArc:
         if not getattr(self, "_update_manual", False) or window is None:
             if info is None:
                 self.tray.notify(t("Updates"), t("You are on the newest version ({version}).",
-                                 version=BRAND.version), owner=window, timeout=5000)
+                                 version=BRAND.version), timeout=5000)
             else:
                 actions = [(t("Updates"), self._open_updates)]
                 if self._updates_possible():
@@ -1956,7 +2003,7 @@ class WordArc:
                                  t("New version {version} is ready to download ({size} MB).",
                                    version=info.version, size=max(1, round(info.size / 1048576))),
                                  actions=actions, key="update", pending=True,
-                                 owner=window, timeout=20000)
+                                 timeout=20000)
 
     def _update_failed(self, message):
         self._update_handoff_active = False
@@ -1967,7 +2014,7 @@ class WordArc:
         if window is not None:
             window.show_update_error(translated)
         if installing or window is None or not getattr(self, "_update_manual", False):
-            self.tray.notify(t("Update failed"), translated, owner=window, key="update",
+            self.tray.notify(t("Update failed"), translated, key="update",
                              warning=True, timeout=8000)
 
     def _update_install(self):
@@ -1993,7 +2040,7 @@ class WordArc:
                                                args=(info,), daemon=True)
         self.tray.notify(t("Update"), self._download_text(0, info.size),
                          actions=[(t("Cancel"), self._update_cancel_download)],
-                         key="update", pending=True, owner=window, progress=0)
+                         key="update", pending=True, progress=0)
         if window is not None:
             window.show_update_progress(0, info.size)
         self._update_thread.start()
@@ -2057,7 +2104,7 @@ class WordArc:
             return
         if hasattr(self, "tray"):
             self.tray.notify(t("Update"), t("Preparing installation. Approve the Windows permission request; this window stays open until setup is ready."),
-                             key="update", pending=True, owner=window)
+                             key="update", pending=True)
         worker = _SetupWorker(new_exe, info)
         worker.ready.connect(self._quit_for_update)
         worker.failed.connect(self._update_failed)
@@ -2361,7 +2408,7 @@ class WordArc:
         if self.recording or had_tail:
             recorder = getattr(self, "recorder", None)
             if recorder is not None:
-                recorder.cancel()
+                self._interrupt_capture(recorder, "dictation", cancelled=True)
             live_streamer = getattr(self, "live_streamer", None)
             if (getattr(self, "_live_opener", None) is not None
                     or getattr(self, "live_session", None) is not None
@@ -2371,7 +2418,7 @@ class WordArc:
                 if session is not None:
                     session.cancel()
                 if live_streamer is not None:
-                    live_streamer.cancel()
+                    self._interrupt_capture(live_streamer, "live", cancelled=True)
                 live_timer = getattr(self, "live_timer", None)
                 if live_timer is not None:
                     live_timer.stop()
@@ -2616,6 +2663,29 @@ def ensure_startup_registration(conf):
     return True
 
 
+def _schedule_update_cleanup():
+    from brand import installation_root
+    root = installation_root()
+    if root is None:
+        return
+    from update_session_cleanup import (
+        LEGACY_RELEASE_DIGESTS, prune_completed_session_helpers, prune_legacy_supervisor_cache,
+    )
+
+    def cleanup():
+        logger = logging.getLogger("wordarc.startup")
+        try:
+            removed = prune_completed_session_helpers(cfg.DATA_DIR, legacy_digests=LEGACY_RELEASE_DIGESTS)
+            if removed:
+                logger.info("Removed %d obsolete update supervisors", removed)
+            if prune_legacy_supervisor_cache(cfg.DATA_DIR, root / "helpers"):
+                logger.info("Removed the obsolete update supervisor cache")
+        except OSError:
+            logger.warning("Could not prune old update supervisors", exc_info=True)
+
+    threading.Thread(target=cleanup, name="wordarc-update-cleanup", daemon=True).start()
+
+
 def main():
     if "--engine-scan-check" in sys.argv:
         from engine_scan_diagnostic import run
@@ -2632,10 +2702,12 @@ def main():
     # Python's icon in the taskbar even though Qt has a WordArc window icon.
     set_windows_app_id()
     try:
-        migration = brand_migration.migrate(
-            cfg.LEGACY_CONFIG_DIR, cfg.CONFIG_DIR,
-            cfg.LEGACY_DATA_DIR, cfg.DATA_DIR,
-        )
+        migration = brand_migration.MigrationResult()
+        if cfg.PORTABLE_ROOT is None:
+            migration = brand_migration.migrate(
+                cfg.LEGACY_CONFIG_DIR, cfg.CONFIG_DIR,
+                cfg.LEGACY_DATA_DIR, cfg.DATA_DIR,
+            )
     except Exception as exc:
         # This runs before diagnostics.setup(), so anything that gets past the
         # migration leaves a start with no window and no log to say why. The
@@ -2700,7 +2772,7 @@ def main():
         return 0
 
     splash = _startup_splash(app)
-    if getattr(sys, "frozen", False):
+    if getattr(sys, "frozen", False) and cfg.PORTABLE_ROOT is None:
         from update import prime_supervisor_cache
         prime_supervisor_cache()
 
@@ -2784,6 +2856,7 @@ def main():
             import update_protocol
             update_protocol.confirm_startup(argument.split("=", 1)[1], BRAND.version,
                                             sys.executable, cfg.DATA_DIR)
+    _schedule_update_cleanup()
     return app.exec()
 
 

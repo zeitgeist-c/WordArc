@@ -288,10 +288,14 @@ def _helper_dir():
     import config
     import shutil
     import update_protocol as protocol
-    from brand import resource_path
+    from brand import installation_root, resource_path
+    root = installation_root()
+    installed = root / "helpers" if root is not None else None
     bundled = resource_path("helpers")
     cache = config.DATA_DIR / "update-helper"
-    for candidate in (bundled, cache):
+    for candidate in (installed, bundled, cache):
+        if candidate is None:
+            continue
         try:
             manifest = json.loads((candidate / "manifest.json").read_text(encoding="utf-8"))
             if protocol.digest(candidate / "WordArcUpdate.exe") != manifest.get("sha256"):
@@ -360,6 +364,7 @@ def spawn_setup(setup_exe: Path, *, version: str, sha256: str, timeout=110,
         if path.is_file():
             owned.append(dict(path=str(path), sha256=protocol.digest(path)))
     job = dict(schema=1, id=folder.name, version=version,
+               helper_sha256=manifest["sha256"],
                setup=str(Path(setup_exe).resolve()), sha256=sha256,
                old_pid=old_pid or os.getpid(), old_launcher_pid=launcher_pid,
                old_exe=str(current), old_sha256=owned[0]["sha256"],

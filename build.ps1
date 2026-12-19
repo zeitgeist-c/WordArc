@@ -108,4 +108,10 @@ if (-not (Test-Path -LiteralPath $SetupExe)) {
 $VerificationArgs = @()
 if (-not $CpuOnly) { $VerificationArgs = @('--cuda') }
 Invoke-Gate { & $Python (Join-Path $PSScriptRoot "tools\verify_release_package.py") @VerificationArgs } "Release package verification failed."
-Write-Host "Build completed: release\$SetupName (setup)" -ForegroundColor Green
+Invoke-Gate { & $Python (Join-Path $PSScriptRoot "tools\build_portable.py") $InnerExe `
+    (Join-Path $PSScriptRoot "release") $AppVersion } "Portable package verification failed."
+$PortableName = "WordArc-$AppVersion-portable.zip"
+if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot "release\$PortableName") -PathType Leaf)) {
+    throw "Expected release\$PortableName was not produced."
+}
+Write-Host "Build completed: release\$SetupName + release\$PortableName" -ForegroundColor Green

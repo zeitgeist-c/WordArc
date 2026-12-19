@@ -6,9 +6,10 @@ import ctypes
 import ctypes.wintypes as w
 import os
 
-from brand import BRAND
+from brand import BRAND, portable_root
 
-TARGET = BRAND.credential_target
+
+TARGET = BRAND.credential_target + ("/portable" if portable_root() is not None else "")
 MAX_GEMINI_KEYS = 5
 TARGETS = tuple(
     TARGET if index == 1 else f"{TARGET}/{index}"

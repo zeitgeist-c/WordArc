@@ -12,7 +12,7 @@ import threading
 import time
 import unicodedata
 
-from brand import BRAND
+from brand import BRAND, portable_root
 import credential_store
 import i18n
 import livespeech
@@ -24,9 +24,13 @@ def _win_path(env, fallback):
     return pathlib.Path(os.environ.get(env) or os.path.expanduser(fallback))
 
 
-CONFIG_DIR = _win_path("APPDATA", "~") / BRAND.data_directory
+PORTABLE_ROOT = portable_root()
+PORTABLE_DATA_ROOT = PORTABLE_ROOT / "data" if PORTABLE_ROOT is not None else None
+CONFIG_DIR = (PORTABLE_DATA_ROOT / "config" if PORTABLE_DATA_ROOT is not None
+              else _win_path("APPDATA", "~") / BRAND.data_directory)
 CONFIG_FILE = CONFIG_DIR / "config.json"
-DATA_DIR = _win_path("LOCALAPPDATA", "~") / BRAND.data_directory
+DATA_DIR = (PORTABLE_DATA_ROOT if PORTABLE_DATA_ROOT is not None
+            else _win_path("LOCALAPPDATA", "~") / BRAND.data_directory)
 LEGACY_CONFIG_DIR = _win_path("APPDATA", "~") / BRAND.legacy_name
 LEGACY_DATA_DIR = _win_path("LOCALAPPDATA", "~") / BRAND.legacy_name
 HISTORY_FILE = DATA_DIR / "history.jsonl"

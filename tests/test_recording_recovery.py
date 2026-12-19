@@ -89,6 +89,31 @@ def _started_live_streamer():
 
 
 class TestLiveLocalWav(unittest.TestCase):
+    def test_independent_stalls_continue_in_one_wav(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(cfg, "RECORDINGS_DIR", pathlib.Path(tmp)), \
+             mock.patch.object(threading, "Thread", _InlineThread), \
+             mock.patch.object(audio, "_match_input_device", return_value=7), \
+             mock.patch.object(audio, "_open_portaudio_stream", side_effect=_FakeStream) as opened:
+            capture = audio.Recorder()
+            capture.start("usb")
+            _feed(capture, 1)
+            for _ in range(3):
+                capture._last_block -= 3
+                capture.check_input()
+                self.assertIsNone(opened.call_args.kwargs["device"])
+                _feed(capture, 20)
+            path = capture.cancel()
+            self.assertEqual(opened.call_count, 4)
+            with wave.open(path, "rb") as wav:
+                self.assertEqual(wav.getnframes(), 61 * audio.CHUNK_FRAMES)
+
+    def test_rescan_blocked_during_reopen(self):
+        with mock.patch.object(threading, "Thread", _InlineThread), \
+             mock.patch.object(audio, "sd") as sd:
+            audio._dictation_io(lambda: self.assertFalse(audio.refresh_devices()))
+            sd._terminate.assert_not_called()
+
     def test_capture_is_mirrored_to_a_readable_wav(self):
         streamer = _started_live_streamer()
         try:
@@ -227,9 +252,10 @@ class TestPipelineRescue(unittest.TestCase):
                 self.assertGreater(check.getnframes(), 0)
             self.assertFalse(os.path.exists(wav))
 
-    def test_paste_failure_does_not_file_audio_as_rescued(self):
+    def test_paste_failure_keeps_audio_and_reports_its_path(self):
         import paste
         conf = self._conf()
+        conf.data.update({"cleanup_enabled": False, "restore_clipboard": False})
         with tempfile.TemporaryDirectory() as tmp:
             target = pathlib.Path(tmp) / "recordings"
             wav = self._real_wav(tmp)
@@ -252,7 +278,11 @@ class TestPipelineRescue(unittest.TestCase):
                      mock.patch.object(cfg.Config, "save"):
                     pipeline._work(wav, 1.0, [], "op-1", auto_paste=True)
             self.assertEqual(len(failures), 1)
-            self.assertNotIn("Audio kept:", failures[0])
+            kept, = target.glob("*.wav")
+            self.assertIn("no clipboard", failures[0])
+            self.assertIn(str(kept), failures[0])
+            with wave.open(str(kept), "rb") as check:
+                self.assertEqual(check.readframes(audio.RATE), _tone(audio.RATE))
 
     def test_rescued_audio_reprocesses_through_the_pipeline_once(self):
         conf = self._conf()
@@ -513,10 +543,14 @@ class TestLiveControllerRescue(unittest.TestCase):
             new_wav = _write_tone_wav(tmp, "new.wav")
             stale_op, new_session, new_finisher = \
                 self._new_take_finishing(controller, stale_wav, new_wav)
-            with mock.patch.object(controller, "pipeline") as pipeline:
+            folder = pathlib.Path(tmp) / "rescued"
+            with mock.patch.object(cfg, "RECORDINGS_DIR", folder), \
+                 mock.patch.object(controller, "pipeline") as pipeline:
                 controller._on_live_ready("old text", 1.0, [], stale_op,
                                           stale_wav)
                 pipeline.run_transcript.assert_not_called()
+            kept, = folder.glob("*.wav")
+            self.assertIn(str(kept), controller.tray.notify.call_args.args[1])
             assert controller._live_finisher is new_finisher
             assert controller._finishing_session is new_session
             self.assertFalse(os.path.exists(stale_wav))
@@ -531,7 +565,11 @@ class TestLiveControllerRescue(unittest.TestCase):
             new_wav = _write_tone_wav(tmp, "new.wav")
             stale_op, new_session, new_finisher = \
                 self._new_take_finishing(controller, stale_wav, new_wav)
-            controller._on_live_failed("old boom", stale_op, stale_wav)
+            folder = pathlib.Path(tmp) / "rescued"
+            with mock.patch.object(cfg, "RECORDINGS_DIR", folder):
+                controller._on_live_failed("old boom", stale_op, stale_wav)
+            kept, = folder.glob("*.wav")
+            self.assertIn(str(kept), controller.tray.notify.call_args.args[1])
             assert controller._live_finisher is new_finisher
             assert controller._finishing_session is new_session
             self.assertFalse(os.path.exists(stale_wav))
@@ -540,14 +578,47 @@ class TestLiveControllerRescue(unittest.TestCase):
             controller.overlay.show_error.assert_not_called()
             controller.conf.record_api_attempt.assert_not_called()
 
+    def test_unresponsive_default_rescues_partial_audio_once(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(cfg, "RECORDINGS_DIR", pathlib.Path(tmp)), \
+             mock.patch.object(threading, "Thread", _InlineThread):
+            controller = self._fed_controller()
+            controller.state = wordarc.RECORDING
+            controller.dictation_operation.begin()
+            controller.live_session = mock.Mock()
+            stream = controller.live_streamer
+            stream.failed.connect(controller._on_live_stream_error)
+            with mock.patch.object(audio, "_open_portaudio_stream", side_effect=OSError) as opened:
+                for _ in range(4):
+                    stream._last_block -= 3
+                    stream.check_input()
+            self.assertEqual(opened.call_count, 2)
+            controller.tray.notify.assert_called_once()
+            kept, = pathlib.Path(tmp).glob("*.wav")
+            self.assertIn(str(kept), controller.tray.notify.call_args.args[1])
+            with wave.open(str(kept), "rb") as wav:
+                self.assertEqual(wav.getnframes(), 6 * audio.CHUNK_FRAMES)
+
+    def test_cancel_preserves_short_take_even_when_rename_fails(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+             mock.patch.object(cfg, "RECORDINGS_DIR", pathlib.Path(tmp)), \
+             mock.patch.object(cfg, "rescue_recording", return_value=None):
+            controller = self._fed_controller(1)
+            controller.state = wordarc.RECORDING
+            controller.dictation_operation.begin()
+            path = controller.live_streamer.wav_path
+            controller.cancel()
+            controller.tray.notify.assert_called_once()
+            self.assertIn(path, controller.tray.notify.call_args.args[1])
+            with wave.open(path, "rb") as wav:
+                self.assertEqual(wav.getnframes(), audio.CHUNK_FRAMES)
+
     def test_stream_error_stops_capture_and_rescues_audio(self):
         controller = self._fed_controller()
         controller.state = wordarc.RECORDING
         controller.dictation_operation.begin()
         session = mock.Mock()
         controller.live_session = session
-        messages = []
-        controller.tray.showMessage = lambda *args: messages.append(args)
         with tempfile.TemporaryDirectory() as tmp:
             seen = []
             with mock.patch.object(cfg, "RECORDINGS_DIR",
@@ -556,8 +627,8 @@ class TestLiveControllerRescue(unittest.TestCase):
                 controller._on_live_stream_error("device gone")
             self.assertFalse(controller.live_streamer.active)
             session.cancel.assert_called_once_with()
-            self.assertEqual(len(messages), 1)
-            _title, body, _icon, _msec = messages[0]
+            controller.tray.notify.assert_called_once()
+            _title, body = controller.tray.notify.call_args.args
             self.assertTrue(seen, "rescue produced no output path")
             kept = seen[-1]
             self.assertTrue(kept, "rescue produced no output path")
@@ -590,7 +661,7 @@ class TestLiveControllerRescue(unittest.TestCase):
             controller.overlay.show_error.assert_called()
             # The failure is reported through the tray with the rescue path.
             bodies = [call.args[1] for call in
-                      controller.tray.showMessage.call_args_list]
+                      controller.tray.notify.call_args_list]
             self.assertTrue(seen, "rescue produced no output path")
             kept = seen[-1]
             self.assertTrue(kept, "rescue produced no output path")

@@ -206,6 +206,8 @@ Dark, light or `System` (follows the Windows setting). Every panel, table, statu
 3. Settings opens on first launch. Enter your Gemini API key, or select a local model.
 4. Press `Ctrl+Space`, talk, press again.
 
+If a release also provides `WordArc-<version>-portable.zip`, extract it into a writable folder and run `WordArc.exe`. Keep `WordArc.portable` beside the executable. Settings, recordings, and downloaded models stay in the portable folder's `data/`. To update, close WordArc and replace its program files without replacing `data/`. Portable mode does not register Windows startup or check for updates automatically. Checking manually opens the release page. Gemini keys use a separate Windows Credential Manager entry and do not travel with the folder.
+
 GPU support is downloaded on demand — the base installer does not carry CUDA libraries. On an NVIDIA card WordArc fetches the CUDA runtime the first time you select a GPU device; on AMD it uses the bundled whisper.cpp Vulkan engine with a separate GGML model download. Previously downloaded CPU or CUDA weights stay on disk and keep working.
 
 ## Command line
@@ -237,7 +239,7 @@ Checks and packaging:
 .\build.ps1
 ```
 
-`check.ps1` runs pytest, `compileall`, an import check over every module, and Inno installer marker verification. `build.ps1` verifies the pinned FFmpeg binary, runs the tests, audits dependencies, emits `sbom.json`, renders the deterministic icon, vendors the TTS weights, embeds the on-demand CUDA runtime pins (use `-CpuOnly` to omit CUDA pins), and produces the installer through PyInstaller + Inno Setup.
+`check.ps1` runs pytest, `compileall`, an import check over every module, and Inno installer marker verification. `build.ps1` verifies the pinned FFmpeg binary, runs the tests, audits dependencies, emits `sbom.json`, renders the deterministic icon, vendors the TTS weights, embeds the on-demand CUDA runtime pins (use `-CpuOnly` to omit CUDA pins), and produces both the Inno installer (`WordArc-<version>.exe`) and the independently verified portable archive (`WordArc-<version>-portable.zip`) from the same frozen executable.
 
 ## Speech engines
 

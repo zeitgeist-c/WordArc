@@ -3,8 +3,8 @@
 When the user selects text in an app that exposes it through UI Automation
 TextPattern, a small toolbar appears next to the selection with four buttons.
 Copy writes straight to the clipboard (offline); the three AI actions send
-only the selected text to Gemini and show the answer in a small window whose
-own Copy button is the only path to the clipboard.
+only the selected text to Gemini and answer in the bottom-right notification
+card, whose own Copy button is the only path to the clipboard.
 
 The selection is read, never synthesised: no Ctrl+C is ever sent to detect
 it. The toolbar never takes focus, so the source app keeps its selection.
@@ -22,8 +22,8 @@ import threading
 from PyQt6.QtCore import QObject, QPoint, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QGuiApplication, QIcon, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtWidgets import (QDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
-                             QTextEdit, QToolButton, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel,
+                             QToolButton, QWidget)
 
 import api
 import theme
@@ -492,138 +492,6 @@ def _bar_icon(name, color=None):
     return QIcon(pixmap)
 
 
-class SelectionResultDialog(QDialog):
-    """Small readable window for one AI answer, parked by the selection.
-
-    The clipboard is written only when the user presses Copy: showing the
-    window never touches it. Copy sits on the left, Close on the right, both
-    the same size; the width grows with the text while the height stays put.
-    """
-
-    MIN_WIDTH = 380
-    MAX_WIDTH = 680
-    HEIGHT = 250
-
-    def __init__(self, title, text, parent=None):
-        super().__init__(parent)
-        self._text = str(text or "")
-        self.setWindowTitle(title)
-        self.setMinimumSize(self.MIN_WIDTH, 220)
-        colors = theme.palette()
-        self.setStyleSheet(f"""
-            SelectionResultDialog {{
-                background: {colors.window};
-            }}
-            QTextEdit {{
-                background: {colors.surface};
-                color: {colors.text};
-                border: 1px solid {colors.border};
-                border-radius: 10px;
-                padding: 12px 14px;
-                font-size: 10.5pt;
-                selection-background-color: {colors.primary};
-                selection-color: #FFFFFF;
-            }}
-            QPushButton {{
-                background: {colors.surface_alt};
-                color: {colors.text};
-                border: 1px solid {colors.border};
-                border-radius: 8px;
-                padding: 6px 14px;
-                font-weight: 600;
-            }}
-            QPushButton:hover {{
-                background: {colors.hover};
-                border-color: {colors.violet};
-            }}
-            QPushButton#primaryButton {{
-                background: {colors.primary};
-                color: #FFFFFF;
-                border: 1px solid {colors.primary};
-                font-weight: 700;
-            }}
-            QPushButton#primaryButton:hover {{
-                background: {colors.primary_hover};
-                border-color: {colors.primary_hover};
-            }}
-        """)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(10)
-        self._view = QTextEdit(self)
-        self._view.setReadOnly(True)
-        self._view.setPlainText(self._text)
-        self._view.setAccessibleName(title)
-        layout.addWidget(self._view)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self.copy_button = QPushButton(t("Copy"), self)
-        self.copy_button.setObjectName("primaryButton")
-        self.copy_button.setDefault(True)
-        self.copy_button.clicked.connect(self._copy)
-        row.addWidget(self.copy_button)
-        row.addStretch(1)
-        close_button = QPushButton(t("Close"), self)
-        close_button.clicked.connect(self.reject)
-        row.addWidget(close_button)
-        layout.addLayout(row)
-        self._match_button_sizes(self.copy_button, close_button)
-        self._fit_width()
-
-    @staticmethod
-    def _match_button_sizes(first, second):
-        """Both buttons the same size: the wider hint wins."""
-        width = max(first.sizeHint().width(), second.sizeHint().width(),
-                    110)
-        first.setFixedWidth(width)
-        second.setFixedWidth(width)
-
-    def _fit_width(self):
-        """Width follows the text; height stays the same."""
-        metrics = self._view.fontMetrics()
-        longest = 0
-        for line in self._text.splitlines():
-            advance = metrics.horizontalAdvance(line)
-            if advance > longest:
-                longest = advance
-        width = min(max(longest + 70, self.MIN_WIDTH), self.MAX_WIDTH)
-        screen = QGuiApplication.primaryScreen()
-        if screen is not None:
-            width = min(width,
-                        max(screen.availableGeometry().width() - 40,
-                            self.MIN_WIDTH))
-        self.resize(int(width), self.HEIGHT)
-
-    def position_near(self, rect):
-        """Park the window by the selection instead of the screen centre.
-
-        ``rect`` is the physical-pixel selection frame; below the selection
-        when there is room, otherwise above it, always inside the screen.
-        A missing rect leaves the default position alone.
-        """
-        if rect is None:
-            return
-        logical = _to_logical(rect)
-        screen = (QGuiApplication.screenAt(logical.center())
-                  or QGuiApplication.primaryScreen())
-        if screen is None:
-            return
-        area = screen.availableGeometry()
-        width, height = self.width(), self.height()
-        x = min(max(logical.left(), area.left()),
-                max(area.right() - width, area.left()))
-        y = logical.bottom() + 8
-        if y + height > area.bottom():
-            y = logical.top() - 8 - height
-            if y < area.top():
-                y = max(area.top(), area.bottom() - height)
-        self.move(x, max(y, area.top()))
-
-    def _copy(self):
-        QGuiApplication.clipboard().setText(self._text)
-        self.accept()
-
-
 class SelectionBar(QWidget):
     """Four-button toolbar floating next to the selection.
 
@@ -896,9 +764,6 @@ class SelectionBarController(QObject):
         self._gen = 0
         self._polling = False
         self._working = False
-        # The selection frame a running job belongs to: the answer window
-        # parks by it instead of the screen centre.
-        self._last_rect = None
         self._timer = QTimer(self)
         self._timer.setInterval(POLL_MS)
         self._timer.timeout.connect(self._poll)
@@ -1002,15 +867,6 @@ class SelectionBarController(QObject):
         self.bar.hide_bar()
         self._watch_escape(False)
 
-    def popup_rect(self):
-        """The selection frame the last job was sent from (or None).
-
-        Read by the owner after ``result_ready`` to park the answer window
-        by the selection. A defensive copy: the worker thread never touches
-        it, both ends run on the GUI thread.
-        """
-        return QRect(self._last_rect) if self._last_rect is not None else None
-
     def _on_bar_dismissed(self):
         if self._current is not None:
             self._consumed = self._current
@@ -1039,7 +895,6 @@ class SelectionBarController(QObject):
             # this selection. A plain hide keeps the generation intact so
             # the worker's answer is still accepted when it lands.
             self._consumed = shown
-            self._last_rect = QRect(shown.rect)
             if kind != "copy":
                 self.bar.show_busy(t(self.BUSY_TITLES[kind]) + "…")
                 self.action_started.emit(kind)

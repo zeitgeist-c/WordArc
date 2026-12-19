@@ -18,7 +18,10 @@
 
 [Setup]
 #ifdef WordArcTest
-AppId={{8AAE344D-ACB6-432B-B153-A0DB6132C01B}
+#ifndef WordArcTestAppId
+#define WordArcTestAppId "{{8AAE344D-ACB6-432B-B153-A0DB6132C01B}"
+#endif
+AppId={#WordArcTestAppId}
 DefaultDirName={#WordArcTestDir}
 PrivilegesRequired=lowest
 #else
@@ -52,10 +55,16 @@ CloseApplications=yes
 RestartApplications=no
 
 [Files]
+#ifndef WordArcAppBinary
+#define WordArcAppBinary "..\dist\inner\WordArc.exe"
+#endif
 #ifdef WordArcTestPayload
 Source: "{#WordArcTestPayload}"; DestDir: "{app}"; Flags: ignoreversion
 #else
-Source: "..\dist\inner\WordArc.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#WordArcAppBinary}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\tools\vendor\update-helper\WordArcUpdate.exe"; DestDir: "{app}\helpers"; Flags: ignoreversion
+Source: "..\tools\vendor\update-helper\manifest.json"; DestDir: "{app}\helpers"; Flags: ignoreversion
+Source: "..\native\whisper-vulkan\*"; DestDir: "{app}\native\whisper-vulkan"; Flags: ignoreversion recursesubdirs
 #endif
 
 ; 13 interface languages: Name is the application language code ({language}
@@ -124,7 +133,9 @@ Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ; picked in the wizard carries over to the first launch through --setup-language;
 ; it does not run on a managed update, where the saved language is kept.
 [Run]
+#ifndef WordArcTest
 Filename: "{app}\WordArc.exe"; Parameters: "--setup-language {language}"; Description: "{cm:LaunchProgram,WordArc}"; Flags: nowait postinstall unchecked runasoriginaluser; Check: NotManagedUpdate; BeforeInstall: CleanLaunchEnvironment
+#endif
 
 [Code]
 var
@@ -499,7 +510,7 @@ begin
 #ifndef WordArcTest
     if NotManagedUpdate() then
       CleanOldPortable();
-#endif
     CleanPreviousInstall();
+#endif
   end;
 end;

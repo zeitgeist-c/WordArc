@@ -40,6 +40,7 @@ except ModuleNotFoundError:
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
+import config as cfg
 from i18n import t
 from audio_capture import AudioCapture
 
@@ -70,12 +71,34 @@ MME_NAME_LIMIT = 31
 # Every running PortAudio stream, so a device rescan can tell whether
 # re-initialising the library is safe (it would end an open recording).
 _streams = weakref.WeakSet()
+_device_gate = threading.Lock()
+_pending_io = set()
+
+
+def _dictation_io(target, *args):
+    """Prevent a device rescan while a driver is opening or closing."""
+    token = object()
+    with _device_gate:
+        _pending_io.add(token)
+
+    def run():
+        try:
+            target(*args)
+        finally:
+            with _device_gate:
+                _pending_io.discard(token)
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 def _open_portaudio_stream(**kwargs):
     """Create and start an input stream, tracked for the device rescan."""
     stream = sd.InputStream(**kwargs)
-    stream.start()
+    try:
+        stream.start()
+    except Exception:
+        _close_stream(stream)
+        raise
     _streams.add(stream)
     return stream
 
@@ -128,13 +151,14 @@ def refresh_devices():
     re-initialising the library is what makes it appear. Nothing happens while
     a stream is open: that would end the recording.
     """
-    if has_active_capture():
-        return False
-    try:
-        sd._terminate()
-        sd._initialize()
-    except Exception:
-        return False
+    with _device_gate:
+        if _pending_io or has_active_capture():
+            return False
+        try:
+            getattr(sd, "_terminate")()
+            getattr(sd, "_initialize")()
+        except Exception:
+            return False
     return True
 
 
@@ -185,127 +209,32 @@ class _CaptureBase:
         return chunk, peak, rms
 
 
-class Recorder(QObject, _CaptureBase):
-    """Mono capture for dictation, mirroring the Linux Recorder signature."""
-
-    level = pyqtSignal(float)
-    stopped = pyqtSignal(str, float, object)
-    failed = pyqtSignal(str)
-    active = property(lambda self: self._stream is not None)
-
-    def __init__(self, parent=None):
-        QObject.__init__(self, parent)
-        _CaptureBase.__init__(self)
-        self._device = None
-        self._error_reported = False
-
-    def start(self, target="", max_seconds=300):
-        if self.active:
-            return
-        self._device = _match_input_device(target)
-        self._buffer = bytearray()
-        self._rms = []
-        self._cancelled = False
-        self._error_reported = False
-        self._max_bytes = int(max_seconds * RATE * SAMPLE_WIDTH * CHANNELS)
-        try:
-            self._open_stream()
-        except Exception as exc:
-            self._stream = None
-            reason = _short_error(exc)
-            if target:
-                # The saved microphone is still listed but no longer opens (a
-                # disconnected Bluetooth headset keeps a dead entry behind):
-                # dictate through the default input instead of failing the take.
-                _log.warning("saved microphone %r did not open "
-                             "(%s); falling back to the default input",
-                             target, reason)
-                try:
-                    self._device = None
-                    self._open_stream()
-                except Exception as fallback_exc:
-                    self._stream = None
-                    reason = _short_error(fallback_exc)
-                    _log.warning("default microphone did not open either "
-                                 "(%s)", reason)
-            else:
-                _log.warning("default microphone did not open (%s)", reason)
-            if self._stream is None:
-                self.failed.emit(
-                    t("Could not open the microphone: {error}", error=reason))
-
-    def _open_stream(self):
-        self._stream = _open_portaudio_stream(
-            samplerate=RATE, channels=CHANNELS, dtype="int16",
-            blocksize=CHUNK_FRAMES, device=self._device,
-            callback=self._callback)
-
-    def _callback(self, indata, frames, time_info, status):
-        if status and not self._error_reported:
-            self._error_reported = True
-            self.failed.emit(t("The sound device stopped responding."))
-            return
-        _chunk, peak, _rms = self._on_data(indata, frames, time_info, status)
-        self.level.emit(peak)
-        # The GUI timer calls stop() at the configured limit.  Stopping the
-        # stream here used to race with that call: stop() would then see a
-        # missing stream and never emit ``stopped``, leaving the UI busy
-        # forever.  Let the timer own the transition and accept at most one
-        # timer interval of extra audio.
-
-    def _stop_stream(self):
-        stream, self._stream = self._stream, None
-        _close_stream(stream)
-
-    def cancel(self):
-        self._cancelled = True
-        self._stop_stream()
-        with self._lock:
-            self._buffer = bytearray()
-
-    def stop(self):
-        if self._stream is None:
-            return
-        self._stop_stream()
-        with self._lock:
-            pcm = bytes(self._buffer)
-            rms = list(self._rms)
-            self._buffer = bytearray()
-            self._rms = []
-        if self._cancelled:
-            return
-        frames = len(pcm) // (SAMPLE_WIDTH * CHANNELS)
-        if frames < MIN_FRAMES:
-            self.failed.emit(t("Recording too short, speak for at least 0.3 s"))
-            return
-        path = write_wav(pcm)
-        self.stopped.emit(path, frames / RATE, rms)
-
-
-class LiveStreamer(QObject, _CaptureBase):
-    """Mic capture for the live engine: ~100 ms PCM pieces, no WAV.
-
-    ``Recorder`` records first and hands over a file; this one hands over
-    pieces while the user is still speaking, so the transcript can flow.
-    Piece size matches ``livespeech.CHUNK`` (3200 bytes = 100 ms).
-    """
+class _DictationCapture(QObject, _CaptureBase):
+    """Both dictation modes journal PCM to a readable WAV from the first block."""
 
     PIECE_BYTES = 3200
 
     chunk = pyqtSignal(bytes)
     level = pyqtSignal(float)
     failed = pyqtSignal(str)
-    active = property(lambda self: self._stream is not None)
+    active = property(lambda self: self._stream is not None or self._recovering)
 
     def __init__(self, parent=None):
         QObject.__init__(self, parent)
         _CaptureBase.__init__(self)
         self._pending = bytearray()
-        self._error_reported = False
+        self._bad_blocks = 0
+        self._retries = 0
+        self._healthy_blocks = 0
+        self._recovering = False
         self._wav = None
         self.wav_path = ""
         self._wav_broken = False
         self._epoch = 0
+        self._opening = False
+        self._generation = 0
+        self._gate = threading.RLock()
+        self._write_error = ""
 
     def start(self, target="", max_seconds=480):
         if self.active:
@@ -315,13 +244,17 @@ class LiveStreamer(QObject, _CaptureBase):
         self._pending = bytearray()
         self._rms = []
         self._cancelled = False
-        self._error_reported = False
+        self._retries = 0
+        self._healthy_blocks = 0
+        self._bad_blocks = 0
+        self._write_error = ""
         self._wav_broken = False
         self._close_local()
         self.wav_path = ""
         try:
-            fd, self.wav_path = tempfile.mkstemp(prefix="wordarc-live-",
-                                                  suffix=".wav")
+            cfg.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+            fd, self.wav_path = tempfile.mkstemp(prefix="wordarc-dictation-",
+                                                suffix=".wav", dir=cfg.RECORDINGS_DIR)
             try:
                 # Prove the file is really writable before any audio flows:
                 # a take that cannot be rescued must not start as if safe.
@@ -371,10 +304,65 @@ class LiveStreamer(QObject, _CaptureBase):
         return self._epoch
 
     def _open_stream(self):
-        self._stream = _open_portaudio_stream(
+        self._generation += 1
+        self._last_block = time.monotonic()
+        self._stream = self._input(self._generation, self._device)
+
+    def _input(self, generation, device):
+        def receive(*args):
+            with self._gate:
+                if generation == self._generation:
+                    self._callback(*args)
+
+        return _open_portaudio_stream(
             samplerate=RATE, channels=CHANNELS, dtype="int16",
-            blocksize=CHUNK_FRAMES, device=self._device,
-            callback=self._callback)
+            blocksize=CHUNK_FRAMES, device=device, callback=receive)
+
+    def check_input(self):
+        """GUI ticker watchdog: even silence produces regular blocks."""
+        if not self.active:
+            return
+        if self._write_error:
+            self.failed.emit(self._write_error)
+            return
+        now = time.monotonic()
+        if self._opening:
+            if now - self._opening_since >= CHANNEL_STALL_SECONDS:
+                self.failed.emit(t("The sound device stopped responding."))
+            return
+        with self._gate:
+            if self._bad_blocks < 3 and now - self._last_block < 2.0:
+                return
+            if self._retries >= 2:
+                self.failed.emit(t("The sound device stopped responding."))
+                return
+            self._recovering = self._opening = True
+            old, self._stream = self._stream, None
+            self._generation += 1
+            generation = self._generation
+            self._opening_since = now
+            self._bad_blocks = 0
+            self._healthy_blocks = 0
+            self._retries += 1
+        # A driver blocked in stop() must not freeze the UI or prevent fallback.
+        _dictation_io(_close_stream, old)
+        _dictation_io(self._reopen_default, generation)
+
+    def _reopen_default(self, generation):
+        _log.warning("Microphone stalled; retrying with the default input")
+        try:
+            stream = self._input(generation, None)
+        except Exception as exc:
+            _log.warning("default microphone recovery failed (%s)", _short_error(exc))
+            stream = None
+        with self._gate:
+            if generation == self._generation:
+                self._last_block = time.monotonic()
+                self._stream = stream
+                self._recovering = stream is None
+                self._opening = False
+                return
+        _close_stream(stream)
 
     def _write_local(self, chunk):
         """Mirror captured PCM to the rescue WAV; a write failure ends the take.
@@ -396,8 +384,8 @@ class LiveStreamer(QObject, _CaptureBase):
             except Exception:
                 pass
             _log.warning("live local recording stopped (%s)", exc)
-            self.failed.emit(t("Could not save the live audio: {error}",
-                               error=_short_error(exc)))
+            self._write_error = t("Could not save the live audio: {error}",
+                                  error=_short_error(exc))
 
     def _close_local(self):
         if self._wav is not None:
@@ -408,25 +396,35 @@ class LiveStreamer(QObject, _CaptureBase):
             self._wav = None
 
     def _callback(self, indata, frames, time_info, status):
-        if status and not self._error_reported:
-            self._error_reported = True
-            self.failed.emit(t("The sound device stopped responding."))
-            return
+        self._last_block = time.monotonic()
+        self._bad_blocks = self._bad_blocks + 1 if status else 0
+        # Only sustained audio replenishes retries, not a successful open.
+        if self._retries:
+            self._healthy_blocks = 0 if status or not frames else self._healthy_blocks + 1
+            if self._healthy_blocks * CHUNK_SECONDS >= 1.0:
+                self._retries = 0
         _chunk, peak, _rms = self._on_data(indata, frames, time_info, status)
+        self._write_local(_chunk)
         self.level.emit(peak)
+        self._send_chunk(_chunk)
+
+    def _send_chunk(self, _chunk):
         chunks_to_emit = []
         with self._lock:
             self._pending.extend(_chunk)
             while len(self._pending) >= self.PIECE_BYTES:
                 chunks_to_emit.append(bytes(self._pending[:self.PIECE_BYTES]))
                 del self._pending[:self.PIECE_BYTES]
-        self._write_local(_chunk)
         for piece in chunks_to_emit:
             self.chunk.emit(piece)
 
     def _stop_stream(self):
-        stream, self._stream = self._stream, None
-        _close_stream(stream)
+        with self._gate:
+            self._generation += 1
+            self._opening = self._recovering = False
+            stream, self._stream = self._stream, None
+        if stream is not None:
+            _dictation_io(_close_stream, stream)
 
     def cancel(self):
         self._cancelled = True
@@ -435,10 +433,13 @@ class LiveStreamer(QObject, _CaptureBase):
             self._buffer = bytearray()
             self._pending = bytearray()
             self._close_local()
-        self._drop_local_file()
+        if not self._rms:
+            self._drop_local_file()
+        path, self.wav_path = self.wav_path, ""
+        return path
 
     def _drop_local_file(self):
-        """Forget the rescue WAV (cancelled or too short to keep)."""
+        """Remove an empty or explicitly discarded file."""
         path, self.wav_path = self.wav_path, ""
         if path:
             try:
@@ -458,7 +459,7 @@ class LiveStreamer(QObject, _CaptureBase):
         a queued emit could land after the session already ended and the
         last second of speech would never reach the server.
         """
-        if self._stream is None:
+        if not self.active:
             return None
         self._stop_stream()
         with self._lock:
@@ -466,18 +467,38 @@ class LiveStreamer(QObject, _CaptureBase):
             rms = list(self._rms)
             tail = bytes(self._pending)
             self._buffer = bytearray()
-            self._rms = []
             self._pending = bytearray()
             self._close_local()
-        if self._cancelled:
-            self._drop_local_file()
+        if self._write_error:
+            self.failed.emit(self._write_error)
             return None
         frames = len(pcm) // (SAMPLE_WIDTH * CHANNELS)
         if frames < MIN_FRAMES:
-            self._drop_local_file()
+            if not frames:
+                self._drop_local_file()
             self.failed.emit(t("Recording too short, speak for at least 0.3 s"))
             return None
         return frames / RATE, rms, tail
+
+
+class LiveStreamer(_DictationCapture):
+    """Send 100 ms pieces while retaining the local recording."""
+
+
+class Recorder(_DictationCapture):
+    """Hand the closed journal to the file transcription pipeline."""
+
+    stopped = pyqtSignal(str, float, object)
+
+    def _send_chunk(self, _chunk):
+        pass
+
+    def stop(self):
+        result = super().stop()
+        if result is not None:
+            duration, rms, _ = result
+            path, self.wav_path = self.wav_path, ""
+            self.stopped.emit(path, duration, rms)
 
 
 class MeetingRecorder(QObject, _CaptureBase):

@@ -17,7 +17,7 @@ import tempfile
 import threading
 import zipfile
 
-from brand import resource_path
+from brand import installation_root, resource_path
 from i18n import t
 
 _lock = threading.RLock()
@@ -80,6 +80,9 @@ def candidates():
         yield Path(selected)
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    installed = installation_root()
+    if installed is not None:
+        yield installed / "native" / "whisper-vulkan"
     yield managed_dir()
     yield resource_path("native", "whisper-vulkan")
     # An engine copied next to the installed program (or the repo checkout

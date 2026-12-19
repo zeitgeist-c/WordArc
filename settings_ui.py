@@ -2837,6 +2837,8 @@ class SettingsWindow(QDialog):
         self.start_with_windows.setToolTip(t(
             "Starts WordArc for this Windows user without administrator permission."
         ))
+        if cfg.PORTABLE_ROOT is not None:
+            self.start_with_windows.setEnabled(False)
         body.addWidget(self.start_with_windows)
         self.close_to_tray = QCheckBox(t(
             "Keep running in the system tray when the window is closed"

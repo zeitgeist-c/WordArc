@@ -1,7 +1,6 @@
 """Compact, non-modal WordArc notifications. All widgets live on the GUI thread."""
 from PyQt6.QtCore import Qt, QTimer
-from weakref import ref
-from PyQt6.QtGui import QCursor, QTextDocument
+from PyQt6.QtGui import QTextDocument
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
                              QProgressBar, QPushButton, QSystemTrayIcon, QTextEdit, QVBoxLayout)
 
@@ -11,16 +10,13 @@ from theme import palette
 
 
 class Notice(QFrame):
-    def __init__(self, tray, owner):
+    def __init__(self, tray):
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.tray = tray
-        self.owner = ref(owner) if owner else None
-        self.screen_hint = (owner.screen() if owner and owner.isActiveWindow()
-                            else QApplication.screenAt(QCursor.pos()))
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.close)
@@ -156,11 +152,11 @@ class NotificationTray(QSystemTrayIcon):
         self.notify(title, message, timeout=msecs, warning=icon in (
             self.MessageIcon.Warning, self.MessageIcon.Critical))
 
-    def notify(self, title, message, *, actions=(), timeout=0, owner=None,
+    def notify(self, title, message, *, actions=(), timeout=0,
                warning=False, key=None, pending=False, progress=None):
         card = self.pending.pop(key, None)
         if card is None:
-            card = Notice(self, owner)
+            card = Notice(self)
             self.cards.append(card)
         if pending:
             self.pending[key] = card
@@ -178,6 +174,15 @@ class NotificationTray(QSystemTrayIcon):
             self.pending = {k: v for k, v in self.pending.items() if v is not card}
             self.arrange()
 
+    def _target_screen(self, screens):
+        geo = self.geometry()
+        if not geo.isEmpty():
+            screen = QApplication.screenAt(geo.center())
+            if screen in screens:
+                return screen
+        primary = QApplication.primaryScreen()
+        return primary if primary in screens else screens[0]
+
     def arrange(self):
         bottoms = {}
         screens = QApplication.screens()
@@ -186,14 +191,9 @@ class NotificationTray(QSystemTrayIcon):
                 card.hide()
                 card.timer.stop()
                 continue
-            screen = card.screen_hint if card.screen_hint in screens else QApplication.primaryScreen()
+            screen = self._target_screen(screens)
             area = screen.availableGeometry()
             card.fit(area)
-            owner = card.owner() if card.owner else None
-            if owner and owner.isActiveWindow() and not owner.isMinimized():
-                inside = owner.geometry().intersected(area)
-                if inside.width() > card.width() + 28 and inside.height() > card.height() + 28:
-                    area = inside
             bottom = min(bottoms.get(screen, area.bottom() - 14), area.bottom() - 14)
             top = bottom - card.height() + 1
             if top < area.top() + 10:
