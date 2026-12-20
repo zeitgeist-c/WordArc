@@ -11,7 +11,7 @@ from PyQt6.QtCore import (QCoreApplication, QEasingCurve, QLibraryInfo, QPoint, 
                           QRect, QSize, Qt, QTimer, QEvent, QTranslator, QUrl, pyqtSignal)
 from PyQt6.QtGui import (QColor, QDesktopServices, QFont, QFontMetrics,
                          QGuiApplication, QIcon, QKeySequence, QPixmap,
-                         QShortcut, QPainter)
+                         QShortcut, QPainter, QPen)
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6 import sip
 from PyQt6.QtWidgets import (
@@ -36,7 +36,6 @@ import hotkey
 import livespeech
 import localspeech
 import overlay
-import break_reminder
 import meeting
 import screen_recorder
 import sounds
@@ -299,6 +298,81 @@ class ActionRow(QWidget):
         self.actions.setDirection(QBoxLayout.Direction.TopToBottom if self.width() < needed
                                   else QBoxLayout.Direction.LeftToRight)
         super().resizeEvent(event)
+
+
+class WaveAccent(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setMinimumWidth(64)
+        self.setFixedHeight(32)
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(theme.palette().violet))
+            for index, height in enumerate((3, 6, 10, 5, 14, 8, 4, 11, 6, 3)):
+                x = self.width() // 2 - 29 + index * 6
+                painter.drawRoundedRect(x, 16 - height, 4, height * 2, 2, 2)
+
+
+class AudioDropArea(QWidget):
+    dropped = pyqtSignal(str)
+    extensions = frozenset(pattern[1:] for pattern in AUDIO_FILTER.split())
+
+    def __init__(self):
+        super().__init__()
+        self.setAcceptDrops(True)
+        self.highlight = False
+
+    def paintEvent(self, event):
+        colors = theme.palette()
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setBrush(QColor(colors.selected if self.highlight else colors.window))
+            painter.setPen(QPen(QColor(colors.violet), 2 if self.highlight else 1,
+                                Qt.PenStyle.SolidLine if self.highlight else Qt.PenStyle.DashLine))
+            painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 12, 12)
+
+    def _path(self, event):
+        urls = event.mimeData().urls()
+        if len(urls) != 1 or not urls[0].isLocalFile():
+            return None
+        path = os.path.normpath(urls[0].toLocalFile())
+        if os.path.splitext(path)[1].lower() in self.extensions and os.path.isfile(path):
+            return path
+        return None
+
+    def dragEnterEvent(self, event):
+        if self._path(event) and event.possibleActions() & Qt.DropAction.CopyAction:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.highlight = True
+            self.update()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if self.highlight and event.possibleActions() & Qt.DropAction.CopyAction:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event):
+        self.highlight = False
+        self.update()
+
+    def dropEvent(self, event):
+        self.highlight = False
+        self.update()
+        path = self._path(event)
+        if path and event.possibleActions() & Qt.DropAction.CopyAction:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self.dropped.emit(path)
+        else:
+            event.ignore()
 
 
 class Workspace(QWidget):
@@ -2734,6 +2808,30 @@ class SettingsWindow(QDialog):
         """Application cards, in section order. Built once, placed by the
         settings composer; nothing here depends on page position."""
         cards = []
+        startup_box, body = self._section_card(
+            "Startup", "What happens when Windows and WordArc start.")
+        self.start_with_windows = QCheckBox(
+            t("Start WordArc when Windows starts")
+        )
+        self.start_with_windows.setToolTip(t(
+            "Starts WordArc for this Windows user without administrator permission."
+        ))
+        if cfg.PORTABLE_ROOT is not None:
+            self.start_with_windows.setEnabled(False)
+        start_row = QHBoxLayout()
+        start_row.addWidget(self.start_with_windows)
+        start_row.addStretch()
+        start_row.addWidget(WaveAccent())
+        body.addLayout(start_row)
+        self.close_to_tray = QCheckBox(t(
+            "Keep running in the system tray when the window is closed"
+        ))
+        self.close_to_tray.setToolTip(t(
+            "When disabled, the title-bar close button, Escape and Alt+F4 quit WordArc."
+        ))
+        body.addWidget(self.close_to_tray)
+        cards.append(startup_box)
+
         interface, body = self._section_card(
             "Interface", "Language and appearance.")
         self.ui_language = FitsOnScreenCombo()
@@ -2784,42 +2882,18 @@ class SettingsWindow(QDialog):
 
         selection, body = self._section_card(
             "Text selection bar", "Show a small toolbar next to selected text.")
-        self.selection_bar_enabled = QCheckBox(t("Text selection bar"))
+        self.selection_bar_enabled = QCheckBox(t("Show quick actions when I select text"))
         self.selection_bar_enabled.setToolTip(t(
             "Off by default. Applies as soon as you save; no restart needed."))
         body.addWidget(self.selection_bar_enabled)
+        preview = QLabel("   ·   ".join((t("Copy"), t("Translate"), t("Explain"),
+                                        t("Summarize"), t("Speak"))))
+        preview.setWordWrap(True)
+        preview.setFrameShape(QFrame.Shape.StyledPanel)
+        preview.setMargin(8)
+        preview.setToolTip(t("Show a small toolbar next to selected text."))
+        body.addWidget(preview)
         cards.append(selection)
-
-        breaks, body = self._section_card(
-            "Break reminder", "Take regular breaks from the screen.")
-        self.break_enabled = QCheckBox(t("Remind me to stand up"))
-        self.break_enabled.setToolTip(
-            t("Off by default; turn it on here or from the tray menu."))
-        body.addWidget(self.break_enabled)
-        self.break_work = QSpinBox()
-        self.break_work.setRange(5, 180)
-        self.break_work.setMaximumWidth(90)
-        self.break_work.setToolTip(t("How long to work before the reminder."))
-        self.break_break = QSpinBox()
-        self.break_break.setRange(1, 60)
-        self.break_break.setMaximumWidth(90)
-        self.break_break.setToolTip(
-            t("How long the break lasts once you start it."))
-        spins = QHBoxLayout()
-        spins.setContentsMargins(0, 0, 0, 0)
-        spins.setSpacing(12)
-        spins.addWidget(self._label_row("Work minutes", self.break_work), 1)
-        spins.addWidget(self._label_row("Break minutes", self.break_break), 1)
-        spins_holder = QWidget()
-        spins_holder.setLayout(spins)
-        body.addWidget(spins_holder)
-        self.break_corner = FitsOnScreenCombo()
-        for value in ("bottom-right", "bottom-left"):
-            self.break_corner.addItem(t(value), value)
-        self.break_corner.setToolTip(
-            t("Where the small timer sits. Drag it anywhere; the position is kept."))
-        body.addWidget(self._label_row("Corner", self.break_corner))
-        cards.append(breaks)
 
         def highlight_preview():
             """Keep the selected format's preview visibly marked."""
@@ -2828,26 +2902,6 @@ class SettingsWindow(QDialog):
                 widget.set_selected(widget.style == chosen)
         self.meter_style.currentIndexChanged.connect(highlight_preview)
         self._highlight_meter_preview = highlight_preview
-
-        startup_box, body = self._section_card(
-            "Startup", "What happens when Windows and WordArc start.")
-        self.start_with_windows = QCheckBox(
-            t("Start WordArc when Windows starts")
-        )
-        self.start_with_windows.setToolTip(t(
-            "Starts WordArc for this Windows user without administrator permission."
-        ))
-        if cfg.PORTABLE_ROOT is not None:
-            self.start_with_windows.setEnabled(False)
-        body.addWidget(self.start_with_windows)
-        self.close_to_tray = QCheckBox(t(
-            "Keep running in the system tray when the window is closed"
-        ))
-        self.close_to_tray.setToolTip(t(
-            "When disabled, the title-bar close button, Escape and Alt+F4 quit WordArc."
-        ))
-        body.addWidget(self.close_to_tray)
-        cards.append(startup_box)
 
         updates, body = self._section_card(
             "Updates", "Newer versions of WordArc.")
@@ -3592,15 +3646,32 @@ class SettingsWindow(QDialog):
         """Audio file workspace: pick a file on the left, read on the right."""
 
         file_card, body = self._section_card(
-            "File", "Pick an audio or video file to transcribe.")
+            "Audio file", "Pick an audio or video file to transcribe.")
+        file_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        body.setAlignment(Qt.AlignmentFlag(0))
+        self.file_drop = AudioDropArea()
+        self.file_drop.dropped.connect(self._select_file)
+        body.addWidget(self.file_drop, 1)
+        content = QVBoxLayout(self.file_drop)
+        content.setContentsMargins(16, 18, 16, 18)
+        content.setSpacing(12)
+        content.addStretch()
+        content.addWidget(WaveAccent())
+        hint = QLabel(t("Drop an audio or video file here"))
+        hint.setWordWrap(True)
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        content.addWidget(hint)
         pick = QPushButton(t("Choose file…"))
         pick.clicked.connect(self._choose_file)
+        content.addWidget(pick, 0, Qt.AlignmentFlag.AlignHCenter)
         self.file_label = QLabel(t("No file selected"))
+        self.file_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.file_label.setObjectName("muted")
         self.file_label.setWordWrap(True)
-        row = QHBoxLayout()
-        row.addWidget(pick)
-        row.addWidget(self.file_label, 1)
-        body.addLayout(row)
+        self.file_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.file_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        content.addWidget(self.file_label)
+        content.addStretch()
 
         transcript, body = self._section_card(
             "Transcript", "The finished text.")
@@ -3652,7 +3723,8 @@ class SettingsWindow(QDialog):
         ])
         # The cards above were built straight into this page; grouping them
         # into columns only reparents them, nothing is torn down.
-        return Workspace(left, right)
+        self.file_workspace = Workspace(left, right)
+        return self.file_workspace
 
     def _audio_file_section_cards(self):
         """Rarely-touched file cards: output options and cleanup rules.
@@ -4071,9 +4143,8 @@ class SettingsWindow(QDialog):
         path = self._selected_audio_rec_path()
         if not path or not os.path.isfile(path):
             return
-        self.file_path = path
-        self.file_label.setText(os.path.basename(path))
         self.navigate_to("audio_file")
+        self._select_file(path)
 
     def _open_audio_rec_folder(self):
         custom = self.audio_rec_dir.text().strip() if hasattr(self, "audio_rec_dir") else ""
@@ -4800,15 +4871,8 @@ class SettingsWindow(QDialog):
         self.history_limit.setEnabled(self.history_enabled.isChecked())
         self.history_limit.setValue(max(0, int(conf["history_limit"])))
 
-        self.break_enabled.setChecked(bool(conf.get("break_enabled", False)))
         self.selection_bar_enabled.setChecked(
             bool(conf.get("selection_bar_enabled", False)))
-        self.break_work.setValue(break_reminder.normalize_work_minutes(
-            conf.get("break_work_minutes", 25)))
-        self.break_break.setValue(break_reminder.normalize_break_minutes(
-            conf.get("break_break_minutes", 5)))
-        self._select_data(self.break_corner, break_reminder.normalize_corner(
-            conf.get("break_corner") or "bottom-right"))
 
         self._select_data(self.audio_rec_source, conf.get("audio_record_source") or "mic")
         self._select_data(self.audio_rec_format, conf.get("audio_record_format") or "wav")
@@ -4988,11 +5052,7 @@ class SettingsWindow(QDialog):
         conf["shortcut"] = self.shortcut.currentText().strip() or "Ctrl+Space"
         conf["history_enabled"] = self.history_enabled.isChecked()
         conf["history_limit"] = self.history_limit.value()
-        conf["break_enabled"] = self.break_enabled.isChecked()
         conf["selection_bar_enabled"] = self.selection_bar_enabled.isChecked()
-        conf["break_work_minutes"] = self.break_work.value()
-        conf["break_break_minutes"] = self.break_break.value()
-        conf["break_corner"] = self.break_corner.currentData() or "bottom-right"
 
         conf["audio_record_source"] = self.audio_rec_source.currentData() or "mic"
         conf["audio_record_mic_target"] = self.audio_rec_mic.currentData() or ""
@@ -5641,24 +5701,47 @@ class SettingsWindow(QDialog):
     # ---- audio file ------------------------------------------------------
 
     def _choose_file(self):
-        start = self.conf["file_last_dir"] or os.path.expanduser("~")
+        try:
+            cfg.RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+            start = str(cfg.RECORDINGS_DIR)
+        except OSError:
+            start = os.path.expanduser("~")
         path, _ = QFileDialog.getOpenFileName(
             self, t("Select an audio file"), start,
             f"{t('Audio and video files')} ({AUDIO_FILTER});;{t('All files')} (*)",
         )
-        if not path:
-            return
-        self.file_path = path
+        if path:
+            self._select_file(path)
+
+    def _select_file(self, path):
+        if self.transcriber.busy:
+            self.file_status.setText(t("A file is already being transcribed. Please wait."))
+            self.file_workspace.selector.setCurrentIndex(1)
+            return False
+        if not os.path.isfile(path):
+            self.file_status.setText(t("The selected file no longer exists."))
+            self.file_workspace.selector.setCurrentIndex(1)
+            return False
+        self.file_path = str(path)
         self.file_label.setText(os.path.basename(path))
+        self.file_label.setToolTip(str(path))
         self.conf["file_last_dir"] = os.path.dirname(path)
+        self.file_status.clear()
+        self.file_workspace.selector.setCurrentIndex(1)
+        return True
+
+    def transcribe_recovered(self, path):
+        if not self.navigate_to("audio_file") or not self._select_file(path):
+            return False
+        return self._run_file()
 
     def _run_file(self):
         if not getattr(self, "file_path", "") or self.transcriber.busy:
-            return
+            return False
         if not os.path.isfile(self.file_path):
             self.file_status.setText(
                 t("Failed: {error}", error=t("The selected file no longer exists.")))
-            return
+            return False
         self.file_output.clear()
         self.file_segments = []
         self.file_save_srt.setEnabled(False)
@@ -5669,6 +5752,7 @@ class SettingsWindow(QDialog):
             self.file_timestamps.isChecked(),
             self.file_cleanup.isChecked(),
         )
+        return True
 
     def _on_file_progress(self, message):
         self.file_status.setText(message)

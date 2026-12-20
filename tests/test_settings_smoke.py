@@ -749,8 +749,9 @@ class TestSettingsSmoke(unittest.TestCase):
         workspace = window.pages.currentWidget().findChild(settings_ui.Workspace)
         cards = workspace.findChildren(settings_ui.QGroupBox)
         titles = [card.title() for card in cards]
-        for expected in ("File", "Transcript"):
+        for expected in ("Audio file", "Transcript"):
             self.assertIn(t(expected), titles)
+        self.assertTrue(window.file_drop.acceptDrops())
         for moved in ("Options", "Audio file cleanup"):
             self.assertNotIn(t(moved), titles)
         window.navigate_to("settings", "audio_file")

@@ -103,6 +103,25 @@ def test_parallel_notices_and_capture(controller):
     assert not c.tray.cards
 
 
+def test_dictation_retry_targets_its_own_recording(controller, tmp_path):
+    path = tmp_path / "interrupted.wav"
+    path.touch()
+    window = mock.Mock()
+    controller.open_settings = mock.Mock(side_effect=lambda: setattr(
+        controller, "settings_window", window))
+    controller._notify_dictation("device lost", path)
+    card, = controller.tray.cards
+    retry = button(card, "Transcribe recording")
+    window.transcribe_recovered.return_value = False
+    retry.click()
+    controller.open_settings.assert_called_once()
+    window.transcribe_recovered.assert_called_once_with(path)
+    assert controller.tray.cards == [card]
+    window.transcribe_recovered.return_value = True
+    retry.click()
+    assert not controller.tray.cards
+
+
 def test_interrupted_dictation_opens_own_folder_or_dismisses(controller, tmp_path):
     folder = tmp_path / "Yarım kayıtlar"
     folder.mkdir()

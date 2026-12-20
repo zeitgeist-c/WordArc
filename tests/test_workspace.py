@@ -536,3 +536,71 @@ def test_selected_desktop_forms_fit_without_horizontal_scrolling(window, size, l
         window.conf["ui_language"] = old_ui
         i18n.set_language(old_language)
         QApplication.instance().setStyleSheet(old_style)
+
+
+def test_file_picker_always_starts_at_recovery_folder(window, tmp_path, monkeypatch):
+    folder = tmp_path / "recordings"
+    monkeypatch.setattr(cfg, "RECORDINGS_DIR", folder)
+    window.conf["file_last_dir"] = str(tmp_path)
+    with mock.patch.object(settings_ui.QFileDialog, "getOpenFileName",
+                           return_value=("", "")) as picker:
+        window._choose_file()
+    assert folder.is_dir()
+    assert picker.call_args.args[2] == str(folder)
+    assert not window.file_path
+
+
+def test_drop_only_accepts_one_local_media_file(window, tmp_path):
+    from PyQt6.QtCore import QMimeData, QPoint, QPointF, QUrl
+    from PyQt6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+
+    def drag(urls):
+        mime = QMimeData()
+        mime.setUrls(urls)
+        args = (Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier)
+        entry = QDragEnterEvent(QPoint(10, 10), *args)
+        window.file_drop.dragEnterEvent(entry)
+        if entry.isAccepted():
+            pick = window.file_drop.findChild(settings_ui.QPushButton)
+            center = pick.geometry().center()
+            move = QDragMoveEvent(center, *args)
+            window.file_drop.dragMoveEvent(move)
+            assert move.isAccepted() and move.dropAction() == Qt.DropAction.CopyAction
+            drop = QDropEvent(QPointF(center), *args)
+            window.file_drop.dropEvent(drop)
+            assert drop.isAccepted() and not window.file_drop.highlight
+        return entry.isAccepted()
+
+    path = tmp_path / "Yarım kayıt.WAV"
+    path.touch()
+    other = tmp_path / "note.txt"
+    other.touch()
+    local = QUrl.fromLocalFile(str(path))
+    assert not drag([local, local])
+    assert not drag([QUrl.fromLocalFile(str(tmp_path))])
+    assert not drag([QUrl.fromLocalFile(str(other))])
+    assert not drag([QUrl("https://example.org/media.wav")])
+    with mock.patch.object(window.transcriber, "start") as start:
+        assert drag([local])
+        assert window.file_label.text() == path.name
+        assert window.file_path == str(path)
+        start.assert_not_called()
+
+
+def test_recovered_file_starts_once_and_protects_active_work(window, tmp_path):
+    path = tmp_path / "kayıt.wav"
+    path.touch()
+    with mock.patch.object(window.transcriber, "start") as start:
+        assert window.transcribe_recovered(path)
+        assert window.current_page() == "audio_file"
+        assert window.file_workspace.selector.currentIndex() == 1
+        with mock.patch.object(window.transcriber, "_thread") as thread:
+            thread.is_alive.return_value = True
+            assert not window.transcribe_recovered(tmp_path / "other.wav")
+            assert window.file_path == str(path)
+        path.unlink()
+        assert not window.transcribe_recovered(path)
+        assert window.file_status.text()
+        start.assert_called_once_with(str(path), window.file_timestamps.isChecked(),
+                                      window.file_cleanup.isChecked())

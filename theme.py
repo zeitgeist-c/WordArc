@@ -551,25 +551,47 @@ def stylesheet(colors: Palette) -> str:
         border-color: {colors.border};
     }}
 
-    /* ---- Checkboxes (clear checked ring state) ---- */
-    QCheckBox {{ spacing: 10px; padding: 3px 0; }}
-    QCheckBox::indicator {{ width: 18px; height: 18px; }}
+    /* ---- Checkboxes (rounded A-style toggle switches) ---- */
+    QCheckBox {{
+        spacing: 10px;
+        padding: 3px 2px;
+        color: {colors.text};
+    }}
+    QCheckBox:disabled {{
+        color: {colors.muted};
+    }}
+    QCheckBox:focus {{
+        outline: 1px solid {colors.violet};
+    }}
+    QCheckBox::indicator {{
+        width: 38px;
+        height: 20px;
+        border: 0;
+        background: transparent;
+    }}
     QCheckBox::indicator:unchecked {{
-        background: {colors.surface_alt};
-        border: 1.5px solid {colors.border};
-        border-radius: 5px;
+        image: url("{brand_asset(f'switch-{colors.mode}-off.svg').as_posix()}");
     }}
     QCheckBox::indicator:unchecked:hover {{
-        border-color: {colors.violet};
-        background: {colors.hover};
+        image: url("{brand_asset(f'switch-{colors.mode}-off-hover.svg').as_posix()}");
+    }}
+    QCheckBox::indicator:unchecked:focus {{
+        image: url("{brand_asset(f'switch-{colors.mode}-off-focus.svg').as_posix()}");
+    }}
+    QCheckBox::indicator:unchecked:disabled {{
+        image: url("{brand_asset(f'switch-{colors.mode}-off-disabled.svg').as_posix()}");
     }}
     QCheckBox::indicator:checked {{
-        background: #FFFFFF;
-        border: 5px solid {colors.primary};
-        border-radius: 5px;
+        image: url("{brand_asset(f'switch-{colors.mode}-on.svg').as_posix()}");
     }}
     QCheckBox::indicator:checked:hover {{
-        border-color: {colors.primary_hover};
+        image: url("{brand_asset(f'switch-{colors.mode}-on-hover.svg').as_posix()}");
+    }}
+    QCheckBox::indicator:checked:focus {{
+        image: url("{brand_asset(f'switch-{colors.mode}-on-focus.svg').as_posix()}");
+    }}
+    QCheckBox::indicator:checked:disabled {{
+        image: url("{brand_asset(f'switch-{colors.mode}-on-disabled.svg').as_posix()}");
     }}
 
     /* ---- Slim scrollbars ---- */

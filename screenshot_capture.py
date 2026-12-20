@@ -1349,7 +1349,7 @@ class ScreenshotController(QWidget):
         else:
             # The toolbar's Read button keeps working from the tray: drop
             # the hidden window without bringing it back to the front, while
-            # still restoring capture helpers such as the break reminder.
+            # still restoring capture helpers.
             self._hidden_owner = None
             self._restore_helpers()
 

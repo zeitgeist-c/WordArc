@@ -1195,12 +1195,13 @@ class TestSelectionConfig(unittest.TestCase):
         import pathlib
         src = pathlib.Path("settings_ui.py").read_text(encoding="utf-8")
         self.assertIn('"selection_bar_enabled"', src)
-        self.assertIn('QCheckBox(t("Text selection bar"))', src)
+        self.assertIn('QCheckBox(t("Show quick actions when I select text"))', src)
 
 
 class TestSelectionI18n(unittest.TestCase):
     def test_new_strings_in_all_tables(self):
         keys = ("Text selection bar",
+                "Show quick actions when I select text",
                 "Show a small toolbar next to selected text.",
                 "Off by default. Applies as soon as you save; no restart needed.",
                 "Explain", "Summarize", "Translate",

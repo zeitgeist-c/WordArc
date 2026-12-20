@@ -94,10 +94,11 @@ Records both sides of a call without asking anyone to share their screen.
 
 Transcribe an existing recording instead of a live one.
 
-- `Choose file…` — pick the audio or video file.
+- `Choose file…` — pick the audio or video file; the picker always opens in the recordings folder. Or drag and drop one file onto the page — the drop area accepts a single local audio or video file.
 - `Audio file settings` opens the drawer for **Add timestamps** and **Run the cleanup model afterwards** with subtitle-specific rules.
 - `Transcribe`, `Stop` — the stop is cooperative; a partial transcript is kept.
 - `Copy`, `Save as .txt`, `Save as .srt` — subtitle export uses the timestamps.
+- Recovery — an interrupted or cancelled dictation keeps its audio; the notification card's `Transcribe recording` action sends that recording straight to this tab.
 
 Long files stream: the progress bar advances and the partial text appears while the file is still being processed, so you can stop early if the first minutes are wrong.
 
@@ -154,7 +155,7 @@ OCR runs locally. For translation, WordArc sends the recognized text to Gemini a
 
 ### 8. Text selection toolbar
 
-Select text in any application and a small toolbar appears next to it: copy, translate to Turkish, explain, summarise, speak. Copy works offline. **Speak** reads the selection locally at your saved speed without changing the clipboard. For both screenshots and selected text, the bottom-right **Translating…** card changes in place to a scrollable result. Choose **Copy** to put the result on the clipboard or **Close** to dismiss it. Password fields and empty selections are skipped quietly, and the toolbar never steals focus from the application you selected in. Enable it under Settings → Application → `Text selection bar` (off by default).
+Select text in any application and a small toolbar appears next to it: copy, translate to Turkish, explain, summarise, speak. Copy works offline. **Speak** reads the selection locally at your saved speed without changing the clipboard. For both screenshots and selected text, the bottom-right **Translating…** card changes in place to a scrollable result. Choose **Copy** to put the result on the clipboard or **Close** to dismiss it. Password fields and empty selections are skipped quietly, and the toolbar never steals focus from the application you selected in. Enable it under Settings → Application → `Show quick actions when I select text` (off by default).
 
 ### 9. Settings
 
@@ -183,7 +184,9 @@ Five shared sections under **Settings** (tool-specific options live in each tool
 
 ![Global shortcuts in WordArc settings](./docs/screenshots/13-shortcuts.png)
 
-**Application** — theme, interface language (13 languages, English default), startup behaviour, tray behaviour, break reminder, and the text selection bar.
+**Application** — theme, interface language (13 languages, English default), startup behaviour, tray behaviour, and the text selection bar.
+
+Boolean options are rounded toggle switches with hover, focus and disabled states drawn for both themes.
 
 `Save` writes the settings. Changes that affect a running recording take effect on the next one, never mid-recording.
 
@@ -276,7 +279,6 @@ screenshot_capture.py      region, window, and screen capture, local preview
 screenshot_editor.py       in-place screenshot annotation and export
 selection_bar.py           global text selection toolbar
 notifications.py           desktop cards and translation results
-break_reminder.py          optional break reminder
 hotkey.py                  global hotkeys
 api.py                     Gemini client and cleanup pass
 filetranscribe.py          audio-file transcription

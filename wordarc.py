@@ -48,7 +48,6 @@ from PyQt6.QtWidgets import (QApplication, QMenu, QSplashScreen,
 import audio  # noqa: E402
 import audio_duck  # noqa: E402
 import audio_recorder  # noqa: E402
-import break_reminder  # noqa: E402
 import config as cfg  # noqa: E402
 import diagnostics  # noqa: E402
 import hotkey  # noqa: E402
@@ -452,9 +451,6 @@ class WordArc:
             self._on_selection_busy)
         self.selection_controller.result_ready.connect(
             self._on_selection_result)
-        self.breaks = break_reminder.BreakController(self.conf, self.overlay)
-        self.breaks.state_changed.connect(lambda _phase: self._refresh_break_actions())
-        self.screenshot_controller.add_capture_helper(self.breaks)
         self._apply_settings()
         self.tray.show()
         if getattr(self.conf, "settings_write_blocked", False) is True:
@@ -534,16 +530,6 @@ class WordArc:
         self.settings_action = QAction(t("Settings…"), self.menu)
         self.settings_action.triggered.connect(self.open_settings)
         self.menu.addAction(self.settings_action)
-
-        self.break_action = QAction(t("Break reminder"), self.menu)
-        self.break_action.setCheckable(True)
-        self.break_action.triggered.connect(self._toggle_break)
-        self.menu.addAction(self.break_action)
-
-        self.break_pause_action = QAction(t("Pause break timer"), self.menu)
-        self.break_pause_action.setCheckable(True)
-        self.break_pause_action.triggered.connect(self._toggle_break_pause)
-        self.menu.addAction(self.break_pause_action)
 
         self.restart_action = QAction(t("Restart"), self.menu)
         self.restart_action.triggered.connect(self.restart)
@@ -645,7 +631,6 @@ class WordArc:
                 t("Stop recording") if sr_active else t("Start recording"))
             self.screen_rec_pause_action.setEnabled(sr_active)
             self.screen_rec_pause_action.setText(t("Resume") if sr_paused else t("Pause"))
-        self._refresh_break_actions()
 
         # A meeting speaks last: it runs for an hour and then works for minutes,
         # so it would otherwise own the icon for most of the day.
@@ -660,47 +645,6 @@ class WordArc:
             return
         self._set_icon(icon)
         self.tray.setToolTip(t(tip))
-
-    def _refresh_break_actions(self):
-        if getattr(self, "break_action", None) is not None:
-            self.break_action.setChecked(
-                bool(self.conf.get("break_enabled", False)))
-        if getattr(self, "break_pause_action", None) is not None:
-            breaks = getattr(self, "breaks", None)
-            paused = (breaks is not None
-                      and breaks.engine.phase == break_reminder.BreakPhase.PAUSED)
-            self.break_pause_action.setChecked(paused)
-            self.break_pause_action.setEnabled(
-                breaks is not None
-                and breaks.engine.phase != break_reminder.BreakPhase.OFF)
-
-    def _toggle_break(self, checked):
-        """Tray switch for the break reminder; persists and applies at once.
-
-        Scoped to the break setting only: when the settings window is open
-        its checkbox follows, so a later Save cannot write the stale value
-        back over the tray's choice.
-        """
-        breaks = getattr(self, "breaks", None)
-        if breaks is None:
-            return
-        breaks.set_break_enabled(bool(checked))
-        box = getattr(getattr(self, "settings_window", None),
-                      "break_enabled", None)
-        if box is not None:
-            try:
-                box.setChecked(bool(checked))
-            except RuntimeError:
-                pass  # the window went away mid-toggle
-        self._refresh_tray()
-
-    def _toggle_break_pause(self, checked):
-        """Tray pause switch; pausing never pops the panel up."""
-        breaks = getattr(self, "breaks", None)
-        if breaks is None:
-            return
-        breaks.set_paused(bool(checked))
-        self._refresh_tray()
 
     # ---- actions ---------------------------------------------------------
 
@@ -1059,9 +1003,15 @@ class WordArc:
         note = self._rescue_note(path)
         if note not in message:
             message = f"{message}\n{note}"
+
+        def transcribe():
+            self.open_settings()
+            return self.settings_window.transcribe_recovered(path)
+
         self.tray.notify(t("Dictation"), message, warning=True, timeout=30000,
                          actions=[(t("Open the folder"),
-                                   lambda: self._open_recording_path(folder))])
+                                   lambda: self._open_recording_path(folder)),
+                                  (t("Transcribe recording"), transcribe)])
 
     def _interrupt_capture(self, capture, tag, *, cancelled=False):
         return self._keep_interrupted(capture.cancel(), tag, cancelled=cancelled)
@@ -2243,9 +2193,6 @@ class WordArc:
         # next save.
         self._build_tray()
         self._refresh_tray()
-        breaks = getattr(self, "breaks", None)
-        if breaks is not None:
-            breaks.retranslate()
         old = self.settings_window
         if old is None:
             # A language saved from the Settings tab arrives here a turn later,
@@ -2366,9 +2313,6 @@ class WordArc:
         if selection is not None:
             selection.set_enabled(
                 bool(self.conf.get("selection_bar_enabled", False)))
-        breaks = getattr(self, "breaks", None)
-        if breaks is not None:
-            breaks.sync_from_conf()
         self._build_tray()
         self._refresh_tray()
         self._apply_hotkeys()
@@ -2406,9 +2350,6 @@ class WordArc:
         selection = getattr(self, "selection_controller", None)
         if selection is not None:
             selection.shutdown()
-        breaks = getattr(self, "breaks", None)
-        if breaks is not None:
-            breaks.shutdown()
         self.evdev.stop()
         self.cancel_hotkey.stop()
         self.pipeline.cancel()
