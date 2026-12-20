@@ -154,6 +154,21 @@ class TestFiles(unittest.TestCase):
                 self.assertEqual(tts_ema.resolve_models(),
                                  tts_ema.models_dir())
 
+    def test_voice_downloads_use_same_pinned_revision(self):
+        from tools import fetch_ema_models as fetch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            with mock.patch.object(tts_ema, "resolve_models", return_value=root), \
+                 mock.patch.object(tts_ema, "snapshot_download") as runtime, \
+                 mock.patch.object(fetch, "DEST", root), \
+                 mock.patch("huggingface_hub.snapshot_download") as build:
+                with self.assertRaises(RuntimeError):
+                    tts_ema.ensure_models()
+                fetch.from_huggingface()
+                revision = runtime.call_args.kwargs.get("revision", "")
+                self.assertRegex(revision, r"^[0-9a-f]{40}$")
+                self.assertEqual(build.call_args.kwargs["revision"], revision)
+
     def test_ensure_uses_bundled_without_downloading(self):
         with tempfile.TemporaryDirectory() as tmp:
             bundled = pathlib.Path(tmp) / "bundled"

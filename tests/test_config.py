@@ -183,6 +183,28 @@ class TestConfigLoadSave(unittest.TestCase):
         kept = cfg.CONFIG_FILE.parent / (cfg.CONFIG_FILE.name + ".corrupt")
         self.assertTrue(kept.exists(), "an unreadable settings file must be kept")
 
+    def test_repeated_damage_preserves_originals_and_allows_recovery(self):
+        conf = cfg.Config()
+        conf["history_limit"] = 123
+        conf.save()
+        for raw in (b'{first', b'{second', b'{second'):
+            cfg.CONFIG_FILE.write_bytes(raw)
+            conf = cfg.Config()
+            self.assertEqual(conf["history_limit"], 123)
+            conf.save()
+        self.assertCountEqual([p.read_bytes() for p in cfg.CONFIG_DIR.glob('config.json.corrupt*')],
+                              [b'{first', b'{second'])
+
+    def test_legacy_audio_recording_inherits_existing_targets(self):
+        cfg.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        cfg.CONFIG_FILE.write_text(json.dumps({"mic_target": "Mic", "meeting_system_target": "Output"}))
+        conf = cfg.Config()
+        self.assertEqual(conf["audio_record_mic_target"], "Mic")
+        self.assertEqual(conf["audio_record_system_target"], "Output")
+        conf["audio_record_mic_target"] = ""
+        conf.save()
+        self.assertEqual(cfg.Config()["audio_record_mic_target"], "")
+
     def test_existing_profile_backup_recovers_when_primary_is_damaged(self):
         cfg.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         saved = {"theme_mode": "light", "history_limit": 123,

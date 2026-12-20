@@ -22,6 +22,8 @@
 #define WordArcTestAppId "{{8AAE344D-ACB6-432B-B153-A0DB6132C01B}"
 #endif
 AppId={#WordArcTestAppId}
+; Keep unins000.exe for the test harness, never publish a test install.
+CreateUninstallRegKey=no
 DefaultDirName={#WordArcTestDir}
 PrivilegesRequired=lowest
 #else
@@ -30,6 +32,7 @@ DefaultDirName={autopf}\WordArc
 PrivilegesRequired=admin
 #endif
 AppName=WordArc
+AppVerName=WordArc
 AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersionNum}
 AppPublisher=zeitgeist-c

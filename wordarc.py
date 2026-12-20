@@ -378,12 +378,19 @@ class WordArc:
         self.tts.finished.connect(self._on_speak_finished)
         self.tts.failed.connect(self._on_speak_failed)
         self.audio_recorder = audio_recorder.AudioRecorder()
+        self.audio_hud = screen_recorder.ScreenRecordHud()
+        self.audio_hud.stack_after(self.overlay)
+        self.audio_hud.set_corner(self.conf["overlay_corner"])
+        self.audio_hud.pause_requested.connect(self._pause_audio_record)
+        self.audio_hud.stop_requested.connect(self._stop_audio_record)
         self.audio_recorder.elapsed.connect(self._on_audio_rec_elapsed)
         self.audio_recorder.paused_changed.connect(self._on_audio_rec_paused)
         self.audio_recorder.stopped.connect(self._on_audio_rec_stopped)
         self.audio_recorder.failed.connect(self._on_audio_rec_failed)
         self.screen_recorder = screen_recorder.ScreenRecorder()
         self.screen_hud = screen_recorder.ScreenRecordHud()
+        self.screen_hud.stack_after(self.overlay, self.audio_hud)
+        self.screen_hud.set_corner(self.conf["overlay_corner"])
         self.screen_hud.pause_requested.connect(self.screen_recorder.toggle_pause)
         self.screen_hud.stop_requested.connect(self.screen_recorder.stop)
         self.screen_recorder.state_changed.connect(self._on_screen_rec_state)
@@ -440,6 +447,7 @@ class WordArc:
             self.conf)
         self.selection_controller.action_cancelled.connect(self._cancel_selection_notice)
         self.selection_controller.failed.connect(self._on_selection_failed)
+        self.selection_controller.speak_requested.connect(self._read_text)
         self.selection_controller.action_started.connect(
             self._on_selection_busy)
         self.selection_controller.result_ready.connect(
@@ -897,6 +905,9 @@ class WordArc:
             self._on_screenshot_failed(t("No readable text found in the capture."))
             return
         QApplication.clipboard().setText(text)
+        self._read_text(text, capture=True)
+
+    def _read_text(self, text, *, capture=False):
         if self.tts.busy:
             if self.tray.isVisible():
                 self.tray.showMessage(BRAND.name, t("Already reading…"),
@@ -906,7 +917,7 @@ class WordArc:
             speed = float(self.conf.get("tts_speed", 0.9))
         except (TypeError, ValueError):
             speed = 0.9
-        if self.tray.isVisible():
+        if capture and self.tray.isVisible():
             self.tray.showMessage(BRAND.name, t("Reading the capture…"),
                                   QSystemTrayIcon.MessageIcon.Information, 4000)
         self.tts.speak(text, speed)
@@ -1623,13 +1634,13 @@ class WordArc:
         if ar is None:
             return
         if ar.active:
-            ar.stop()
+            self._stop_audio_record()
         else:
             self._start_audio_record({
                 "source": self.conf.get("audio_record_source", "mic"),
                 "format": self.conf.get("audio_record_format", "wav"),
-                "mic_target": self.conf.get("mic_target", ""),
-                "system_target": self.conf.get("meeting_system_target", ""),
+                "mic_target": self.conf.get("audio_record_mic_target", ""),
+                "system_target": self.conf.get("audio_record_system_target", ""),
                 "output_dir": self.conf.get("audio_record_directory", ""),
             })
 
@@ -1645,6 +1656,7 @@ class WordArc:
             output_dir=opts.get("output_dir") or None,
         )
         if ok:
+            self.audio_hud.show_recording(t("Sound"))
             if self.settings_window is not None:
                 self.settings_window.set_audio_recording_state("recording", t("Recording…"), paused=False)
             self._refresh_tray()
@@ -1655,11 +1667,13 @@ class WordArc:
             ar.toggle_pause()
 
     def _stop_audio_record(self):
+        self.audio_hud.hide()
         ar = getattr(self, "audio_recorder", None)
         if ar is not None:
             ar.stop()
 
     def _cancel_audio_record(self):
+        self.audio_hud.hide()
         ar = getattr(self, "audio_recorder", None)
         if ar is not None:
             ar.cancel()
@@ -1668,6 +1682,7 @@ class WordArc:
         self._refresh_tray()
 
     def _on_audio_rec_elapsed(self, seconds):
+        self.audio_hud.set_seconds(seconds)
         if self.settings_window is not None:
             ar = self.audio_recorder
             state = "paused" if ar.paused else "recording"
@@ -1678,6 +1693,7 @@ class WordArc:
             )
 
     def _on_audio_rec_paused(self, paused):
+        self.audio_hud.set_paused(paused)
         if self.settings_window is not None:
             self.settings_window.set_audio_recording_state(
                 "paused" if paused else "recording",
@@ -1687,6 +1703,7 @@ class WordArc:
         self._refresh_tray()
 
     def _on_audio_rec_stopped(self, path, _duration):
+        self.audio_hud.hide()
         if self.settings_window is not None:
             self.settings_window.set_audio_recording_state(
                 "idle", t("Saved: {path}", path=path), paused=False)
@@ -1698,6 +1715,8 @@ class WordArc:
         self._refresh_tray()
 
     def _on_audio_rec_failed(self, message):
+        if getattr(self, "audio_hud", None) is not None:
+            self.audio_hud.hide()
         if self.settings_window is not None:
             self.settings_window.set_audio_recording_state("idle", message, paused=False)
         if self.tray.isVisible():
@@ -1787,7 +1806,8 @@ class WordArc:
             output_dir=opts.get("output_dir") or None,
         )
         if ok and getattr(self, "screen_hud", None) is not None:
-            self.screen_hud.show_recording(mode_labels.get(mode, t("Screen recording")))
+            self.screen_hud.setToolTip(mode_labels.get(mode, t("Screen recording")))
+            self.screen_hud.show_recording(t("Video"))
             self._refresh_tray()
 
     def _pause_screen_record(self):
@@ -2339,6 +2359,8 @@ class WordArc:
     def _apply_settings(self):
         theme.ThemeManager.apply(self.conf["theme_mode"], self.app)
         self.overlay.corner = self.conf["overlay_corner"]
+        for hud in (self.audio_hud, self.screen_hud):
+            hud.set_corner(self.overlay.corner)
         overlay.set_meter(self.conf.get("overlay_meter") or "spectrum")
         selection = getattr(self, "selection_controller", None)
         if selection is not None:
@@ -2400,9 +2422,9 @@ class WordArc:
         sr = getattr(self, "screen_recorder", None)
         if sr is not None:
             sr.stop(wait=True)
-        hud = getattr(self, "screen_hud", None)
-        if hud is not None:
-            hud.hide()
+        for hud in (getattr(self, "audio_hud", None), getattr(self, "screen_hud", None)):
+            if hud is not None:
+                hud.hide()
         had_tail = getattr(self, "_stop_tail_job", None) is not None
         self._disarm_stop_tail()
         if self.recording or had_tail:

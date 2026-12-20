@@ -601,6 +601,8 @@ DEFAULTS = {
 
     # --- standalone audio recorder ----------------------------------------
     "audio_record_source": "mic",      # mic | system | both
+    "audio_record_mic_target": "",
+    "audio_record_system_target": "",
     "audio_record_format": "wav",      # wav | mp3 | opus
     "audio_record_directory": "",
     "audio_record_shortcut": "",
@@ -695,11 +697,17 @@ def _keep_unreadable_config():
     """Keep the original before allowing a recovered profile to replace it."""
     keep = CONFIG_FILE.with_suffix(".json.corrupt")
     try:
-        if keep.exists():
-            return keep.read_bytes() == CONFIG_FILE.read_bytes()
-        shutil.copy2(CONFIG_FILE, keep)
-        _log.warning("settings kept as %s", keep)
-        return True
+        original = CONFIG_FILE.read_bytes()
+        for number in itertools.count():
+            candidate = keep if not number else keep.with_name(f"{keep.name}.{number}")
+            try:
+                with candidate.open("xb") as stream:
+                    stream.write(original)
+            except FileExistsError:
+                if candidate.read_bytes() != original:
+                    continue
+            _log.warning("settings kept as %s", candidate)
+            return True
     except OSError as exc:
         _log.warning("could not keep a copy of the unreadable settings (%s)", exc)
         return False
@@ -744,6 +752,12 @@ class Config:
                 self.data[key] = value
             else:
                 _log.warning("settings: %r holds an unexpected type; keeping the default", key)
+        # Older profiles shared these devices. An explicit empty target now
+        # means the system default, not permission to overwrite the choice.
+        if "audio_record_mic_target" not in stored:
+            self.data["audio_record_mic_target"] = self.data["mic_target"]
+        if "audio_record_system_target" not in stored:
+            self.data["audio_record_system_target"] = self.data["meeting_system_target"]
         self._migrate(stored)
         if not self.settings_write_blocked:
             self._migrate_plaintext_secret()

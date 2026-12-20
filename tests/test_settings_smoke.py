@@ -803,6 +803,27 @@ class TestSettingsSmoke(unittest.TestCase):
         self.assertEqual(window.mic.view().minimumWidth(),
                          wanted if wanted <= limit else limit)
 
+    def test_missing_audio_devices_survive_save_and_reconnect(self):
+        w = self.window
+        targets = {"mic_target": "sd:2:USB Mic", "meeting_mic_target": "sd:3:Headset",
+                   "meeting_system_target": "Speakers", "audio_record_mic_target": "sd:4:Desk",
+                   "audio_record_system_target": "Monitor"}
+        for key, value in targets.items():
+            w.conf[key] = value
+        w._load()
+        with mock.patch.object(settings_ui.audio, "describe_sources", side_effect=OSError()):
+            w._refresh_audio_devices()
+        self.assertTrue(w._save(quiet=True))
+        saved = cfg.Config()
+        self.assertEqual({k: saved[k] for k in targets}, targets)
+        with mock.patch.object(settings_ui.audio, "describe_sources", return_value=[("sd:9:USB Mic", "USB Mic")]), \
+             mock.patch.object(settings_ui.audio, "describe_monitors", return_value=[]):
+            w._refresh_audio_devices()
+        self.assertEqual(w.mic.currentData(), "sd:9:USB Mic")
+        w.meeting_mic.setCurrentIndex(0)
+        self.assertTrue(w._save(quiet=True))
+        self.assertEqual(cfg.Config()["meeting_mic_target"], "")
+
     def test_saved_microphone_survives_the_merged_device_rows(self):
         """A microphone saved as its MME copy still selects the kept row."""
         window = self.window

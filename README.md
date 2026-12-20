@@ -44,7 +44,7 @@ WordArc is a Windows dictation, transcription, and capture tool. It records your
 | **Audio recording** | standalone microphone, system audio, or mixed stereo capture in WAV, MP3, or Opus with pause/resume |
 | **Screen recording** | single screen, dual screen (side by side, separate files, or picture-in-picture), window, browser tab, or custom area with pause/resume |
 | **Screenshot capture** | `Ctrl+Alt+S` region select, specific screen/window target picker, OCR read-aloud, clipboard, PNG/JPEG/JPEG XL |
-| **Text selection toolbar** | select text in any app: copy, translate to Turkish, explain, summarise |
+| **Text selection toolbar** | select text in any app: copy, translate to Turkish, explain, summarise, speak |
 | **Cleanup pass** | an AI model removes filler words, fixes punctuation and keeps meaning |
 | **Local or cloud** | whisper on CPU/CUDA/Vulkan, Gemini batch or instant — your choice per mode |
 | **Interface in 13 languages** | English default; switching reopens Settings, never restarts the app |
@@ -133,7 +133,7 @@ Capture screen video with optional system audio and microphone mixing.
 
 - **Capture mode** — `Single screen`, `Dual screen` (`Side by side`, `Separate files`, or `Picture in picture`), `Window`, `Browser tab` (with optional `Crop browser toolbar (page only)`), or `Custom area`.
 - **Recording** — `Start recording`, `Pause` / `Resume`, `Cancel`, `Include system audio`, `Include microphone`, and `Frame rate` (`24`, `30`, or `60 FPS`).
-- A small capture-excluded floating HUD stays visible during active recording with live duration, pause/resume, and stop controls.
+- Audio and screen recording share the dictation indicator corner (bottom left by default). Drag either timer during recording, or change **Indicator corner** for future recordings. Both bars provide pause/resume and stop controls and request exclusion from screen capture.
 - When the recording is saved, choose **Open video** or **Open the folder** in the bottom-right notification. Separate streams get individual actions.
 - `Screen recording settings` opens the drawer for container format (`MP4`, `MKV`, `WEBM`), cursor visibility, save folder, and optional global shortcut.
 
@@ -154,7 +154,7 @@ OCR runs locally. For translation, WordArc sends the recognized text to Gemini a
 
 ### 8. Text selection toolbar
 
-Select text in any application and a small toolbar appears next to it: copy, translate to Turkish, explain, summarise. Copy works offline. For both screenshots and selected text, the bottom-right **Translating…** card changes in place to a scrollable result. Choose **Copy** to put the result on the clipboard or **Close** to dismiss it. Password fields and empty selections are skipped quietly, and the toolbar never steals focus from the application you selected in. Enable it under Settings → Application → `Text selection bar` (off by default).
+Select text in any application and a small toolbar appears next to it: copy, translate to Turkish, explain, summarise, speak. Copy works offline. **Speak** reads the selection locally at your saved speed without changing the clipboard. For both screenshots and selected text, the bottom-right **Translating…** card changes in place to a scrollable result. Choose **Copy** to put the result on the clipboard or **Close** to dismiss it. Password fields and empty selections are skipped quietly, and the toolbar never steals focus from the application you selected in. Enable it under Settings → Application → `Text selection bar` (off by default).
 
 ### 9. Settings
 

@@ -269,6 +269,33 @@ class TestScreenRecorder(unittest.TestCase):
             self.assertIn("aac", calls[1])
             self.assertIn("apad", calls[1])
 
+    def test_recording_controls_share_corners_without_overlapping(self):
+        from overlay import MARGIN
+        audio = screen_recorder.ScreenRecordHud()
+        video = screen_recorder.ScreenRecordHud()
+        self.addCleanup(audio.close)
+        self.addCleanup(video.close)
+        video.stack_after(audio)
+        video.show_recording("Video")
+        default_position = video.pos()
+        audio.show_recording("Sound")
+        self.assertFalse(audio.geometry().intersects(video.geometry()))
+        audio.hide()
+        self.assertEqual(video.pos(), default_position)
+        for corner in ("bottom-left", "top-left", "top-right", "bottom-right"):
+            video.set_corner(corner)
+            screen = video.screen()
+            assert screen is not None
+            area = screen.availableGeometry()
+            self.assertEqual(video.x(), area.left() + MARGIN if "left" in corner else area.right() - video.width() - MARGIN)
+            self.assertEqual(video.y(), area.top() + MARGIN if "top" in corner else area.bottom() - video.height() - MARGIN)
+        events = []
+        video.pause_requested.connect(lambda: events.append("pause"))
+        video.stop_requested.connect(lambda: events.append("stop"))
+        video._pause_btn.click()
+        video._stop_btn.click()
+        self.assertEqual(events, ["pause", "stop"])
+
     def test_screen_record_hud_formats_timer_pause_and_capture_exclusion(self):
         hud = screen_recorder.ScreenRecordHud()
         self.addCleanup(hud.deleteLater)

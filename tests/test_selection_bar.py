@@ -506,11 +506,11 @@ class TestSelectionBarWidget(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_four_buttons_with_tooltips_and_names(self):
+    def test_five_buttons_with_tooltips_and_names(self):
         bar = SelectionBar()
         self.addCleanup(bar.close)
         self.assertEqual(set(bar.buttons), {"copy", "translate", "explain",
-                                            "summarize"})
+                                            "summarize", "speak"})
         for kind, button in bar.buttons.items():
             self.assertTrue(button.toolTip(), kind)
             self.assertEqual(button.accessibleName(), button.toolTip())
@@ -587,6 +587,7 @@ class TestSelectionTooltips(unittest.TestCase):
             bar = selection_bar.SelectionBar()
             self.addCleanup(bar.close)
             self.assertEqual(bar.buttons["translate"].toolTip(), "Çevir")
+            self.assertEqual(bar.buttons["speak"].toolTip(), "Seslendir")
         finally:
             i18n.set_language(previous)
 
@@ -624,6 +625,22 @@ class TestSelectionController(unittest.TestCase):
             controller._poll()
             worker.assert_not_called()
             reset.assert_not_called()
+
+    def test_speak_rechecks_selection_and_stays_local(self):
+        controller = self._controller()
+        controller.set_enabled(True)
+        spoken = []
+        controller.speak_requested.connect(spoken.append)
+        with mock.patch.object(selection_bar, "read_selection", side_effect=[_sel("new"), _sel("new")]), \
+             mock.patch.object(selection_bar.api, "GeminiClient") as remote, \
+             mock.patch.object(selection_bar.threading.Thread, "start", lambda thread: thread.run()):
+            controller._on_polled(_sel("old"))
+            controller.bar.buttons["speak"].click()
+            self.assertEqual(spoken, [])
+            controller.bar.buttons["speak"].click()
+            self.assertEqual(spoken, ["new"])
+            remote.assert_not_called()
+            self.assertTrue(controller._timer.isActive())
 
     def test_key_read_failure_releases_translation(self):
         controller = self._controller()

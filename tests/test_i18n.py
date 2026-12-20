@@ -64,7 +64,7 @@ class TestI18n(unittest.TestCase):
 # Both languages share these on purpose: product names, model names and the
 # format-only strings that carry other text.
 UNTRANSLATED = {
-    "WordArc",
+    "WordArc", "Video",
     "Gemini", "Model", "Google Gemini", "Claude Code", "Codex",
     "{action}: {preview}", "{name}: {preview}", "{message} ({action})",
     # Model names, the same in both languages.

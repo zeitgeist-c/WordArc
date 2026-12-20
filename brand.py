@@ -10,7 +10,7 @@ import sys
 @dataclass(frozen=True)
 class BrandIdentity:
     name: str = "WordArc"
-    version: str = "0.14.3"
+    version: str = "0.14.4"
     slug: str = "wordarc"
     executable: str = "wordarc.exe"
     data_directory: str = "WordArc"
@@ -55,7 +55,14 @@ def portable_root() -> Path | None:
     if not getattr(sys, "frozen", False):
         return None
     root = Path(sys.executable).resolve().parent
-    return root if (root / "WordArc.portable").is_file() else None
+    if not (root / "WordArc.portable").is_file():
+        return None
+    # A stray marker must not redirect a managed installation's profile.
+    if (root / "unins000.dat").is_file():
+        from update_protocol import install_directory
+        if root == install_directory().resolve():
+            return None
+    return root
 
 
 def installation_root() -> Path | None:

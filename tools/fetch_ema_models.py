@@ -16,6 +16,7 @@ import shutil
 from pathlib import Path
 
 REPO = "ozcancelik/ema-lightning-onnx"
+REVISION = "13c431db0356b2f7fafb1247cd823ec0d777c820"
 FILES = ("text.onnx", "sound.onnx", "decoder.onnx", "meta.json")
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,7 +54,7 @@ def from_huggingface() -> None:
             f"available: {exc}"
         ) from exc
     DEST.mkdir(parents=True, exist_ok=True)
-    snapshot_download(repo_id=REPO, local_dir=str(DEST),
+    snapshot_download(repo_id=REPO, revision=REVISION, local_dir=str(DEST),
                       allow_patterns=list(FILES))
 
 

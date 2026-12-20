@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 
-from PyQt6.QtCore import QObject, QPoint, QRect, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                              QWidget)
@@ -699,7 +699,7 @@ class ScreenRecorder(QObject):
 
 
 class ScreenRecordHud(QWidget):
-    """Floating screen-recording control pill excluded from OS screen capture."""
+    """Shared audio/video controls, excluded from OS screen capture."""
 
     pause_requested = pyqtSignal()
     stop_requested = pyqtSignal()
@@ -715,6 +715,9 @@ class ScreenRecordHud(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self._drag_offset: QPoint | None = None
+        self._corner = "bottom-left"
+        self._anchors = ()
+        self._detached = False
         self._paused = False
 
         layout = QHBoxLayout(self)
@@ -722,15 +725,20 @@ class ScreenRecordHud(QWidget):
         self._pill = QFrame(self)
         self._pill.setObjectName("screenHudPill")
         row = QHBoxLayout(self._pill)
-        row.setContentsMargins(12, 7, 10, 7)
-        row.setSpacing(8)
+        row.setContentsMargins(14, 6, 7, 6)
+        row.setSpacing(9)
 
         self._dot = QLabel("●")
         self._mode_label = QLabel(t("Screen recording"))
         self._timer_label = QLabel("00:00")
-        self._pause_btn = QPushButton(t("Pause"))
+        self._pause_btn = QPushButton()
+        self._pause_btn.setObjectName("recordPause")
         self._pause_btn.clicked.connect(self.pause_requested.emit)
-        self._stop_btn = QPushButton(t("Stop"))
+        self._stop_btn = QPushButton("■")
+        for button in (self._pause_btn, self._stop_btn):
+            button.setFixedSize(26, 26)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._stop_btn.clicked.connect(self.stop_requested.emit)
 
         row.addWidget(self._dot)
@@ -742,12 +750,13 @@ class ScreenRecordHud(QWidget):
         self._apply_theme()
 
     def _apply_theme(self) -> None:
-        pal = theme.palette()
+        pal = theme.DARK
         self._pill.setStyleSheet(
-            f"QFrame#screenHudPill {{ background: {pal.surface}; border: 1px solid {pal.border}; border-radius: 16px; }}"
-            f"QLabel {{ color: {pal.text}; font-size: 12px; font-weight: 600; }}"
-            f"QPushButton {{ background: {pal.surface_alt}; color: {pal.text}; border: 1px solid {pal.border}; border-radius: 8px; padding: 3px 9px; font-size: 11px; }}"
-            f"QPushButton:hover {{ background: {pal.hover}; border-color: {pal.violet}; }}"
+            f"QFrame#screenHudPill {{ background: {pal.surface}; border: 1px solid {pal.border}; border-radius: 19px; }}"
+            f"QLabel {{ background: transparent; color: {pal.text}; font-size: 14px; font-weight: 600; }}"
+            f"QPushButton {{ background: transparent; color: {pal.text}; border: none; border-radius: 12px; font-size: 16px; font-weight: 600; }}"
+            f"QPushButton#recordPause {{ color: {pal.violet}; }}"
+            f"QPushButton:hover {{ background: {pal.hover}; }}"
         )
         self._dot.setStyleSheet(f"color: {pal.warning if self._paused else pal.danger}; font-size: 13px;")
 
@@ -760,18 +769,49 @@ class ScreenRecordHud(QWidget):
         except Exception:
             pass
 
+    def stack_after(self, *anchors):
+        self._anchors = anchors
+        for widget in anchors:
+            widget.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if (obj in self._anchors and self.isVisible() and not self._detached
+                and event.type() in (QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.Move, QEvent.Type.Resize)):
+            self._place(self.screen())
+        return super().eventFilter(obj, event)
+
+    def set_corner(self, corner):
+        if corner != self._corner:
+            self._corner = corner
+            self._detached = False
+            if self.isVisible():
+                self._place(self.screen())
+
+    def _place(self, screen):
+        from overlay import GAP, MARGIN
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        top = "top" in self._corner
+        x = area.left() + MARGIN if "left" in self._corner else area.right() - self.width() - MARGIN
+        y = area.top() + MARGIN if top else area.bottom() - self.height() - MARGIN
+        rect = QRect(QPoint(x, y), self.size())
+        for widget in self._anchors:
+            if widget.isVisible() and rect.intersects(widget.frameGeometry()):
+                edge = widget.frameGeometry()
+                rect.moveTop(edge.bottom() + 1 + GAP if top else edge.top() - GAP - self.height())
+        self.move(rect.topLeft())
+
     def show_recording(self, mode_label: str = "") -> None:
-        self._apply_theme()
-        self._paused = False
+        self._detached = False
+        self.set_paused(False)
         self._mode_label.setText(mode_label or t("Screen recording"))
         self._timer_label.setText("00:00")
-        self._pause_btn.setText(t("Pause"))
+        self._stop_btn.setToolTip(t("Stop"))
+        self._stop_btn.setAccessibleName(t("Stop"))
         self.adjustSize()
-        from PyQt6.QtGui import QGuiApplication
-        screen = QGuiApplication.primaryScreen()
-        if screen is not None:
-            geo = screen.availableGeometry()
-            self.move(geo.right() - self.width() - 24, geo.top() + 20)
+        from PyQt6.QtGui import QCursor, QGuiApplication
+        self._place(QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen())
         self.show()
         self._exclude_from_capture()
 
@@ -785,7 +825,10 @@ class ScreenRecordHud(QWidget):
 
     def set_paused(self, paused: bool) -> None:
         self._paused = bool(paused)
-        self._pause_btn.setText(t("Resume") if self._paused else t("Pause"))
+        label = t("Resume") if self._paused else t("Pause")
+        self._pause_btn.setText("▶" if self._paused else "Ⅱ")
+        self._pause_btn.setToolTip(label)
+        self._pause_btn.setAccessibleName(label)
         self._apply_theme()
 
     def mousePressEvent(self, event) -> None:
@@ -795,6 +838,7 @@ class ScreenRecordHud(QWidget):
 
     def mouseMoveEvent(self, event) -> None:
         if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self._detached = True
             self.move(event.globalPosition().toPoint() - self._drag_offset)
             event.accept()
 

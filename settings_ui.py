@@ -4690,7 +4690,7 @@ class SettingsWindow(QDialog):
         self.close_to_tray.setChecked(bool(conf["close_to_tray"]))
         self._select_data(self.ui_language, conf["ui_language"])
         self._refresh_header_lang()
-        self._select_data(self.mic, conf["mic_target"])
+        self._select_data(self.mic, conf["mic_target"], keep_missing=True)
         self._select_data(self.language, conf["language"])
         self.duck_background.setChecked(
             bool(conf.get("duck_background_audio", True)))
@@ -4771,8 +4771,8 @@ class SettingsWindow(QDialog):
         )
         self.transcribe_prompt.setPlainText(conf["transcribe_prompt"])
 
-        self._select_data(self.meeting_mic, conf["meeting_mic_target"])
-        self._select_data(self.meeting_system, conf["meeting_system_target"])
+        self._select_data(self.meeting_mic, conf["meeting_mic_target"], keep_missing=True)
+        self._select_data(self.meeting_system, conf["meeting_system_target"], keep_missing=True)
         self.meeting_self_name.setText(conf["meeting_self_name"])
         self.meeting_other_name.setText(conf["meeting_other_name"])
         self.meeting_participants.setPlainText(conf["meeting_participants"])
@@ -4812,8 +4812,8 @@ class SettingsWindow(QDialog):
 
         self._select_data(self.audio_rec_source, conf.get("audio_record_source") or "mic")
         self._select_data(self.audio_rec_format, conf.get("audio_record_format") or "wav")
-        self._select_data(self.audio_rec_mic, conf.get("mic_target") or "")
-        self._select_data(self.audio_rec_system, conf.get("meeting_system_target") or "")
+        self._select_data(self.audio_rec_mic, conf["audio_record_mic_target"], keep_missing=True)
+        self._select_data(self.audio_rec_system, conf["audio_record_system_target"], keep_missing=True)
         self.audio_rec_dir.setText(conf.get("audio_record_directory", "") or "")
         self.audio_record_shortcut.setCurrentText(conf.get("audio_record_shortcut", "") or "")
 
@@ -4995,6 +4995,8 @@ class SettingsWindow(QDialog):
         conf["break_corner"] = self.break_corner.currentData() or "bottom-right"
 
         conf["audio_record_source"] = self.audio_rec_source.currentData() or "mic"
+        conf["audio_record_mic_target"] = self.audio_rec_mic.currentData() or ""
+        conf["audio_record_system_target"] = self.audio_rec_system.currentData() or ""
         conf["audio_record_format"] = self.audio_rec_format.currentData() or "wav"
         conf["audio_record_directory"] = self.audio_rec_dir.text().strip()
         conf["audio_record_shortcut"] = self.audio_record_shortcut.currentText().strip()
@@ -5190,7 +5192,7 @@ class SettingsWindow(QDialog):
         section_list.setVisible(not narrow)
 
     @staticmethod
-    def _select_data(combo, value):
+    def _select_data(combo, value, *, keep_missing=False):
         index = combo.findData(value)
         # Migrate the old plain-name setting to the new host-aware target.
         if index < 0 and value and not str(value).startswith(audio.DEVICE_TARGET_PREFIX):
@@ -5213,6 +5215,12 @@ class SettingsWindow(QDialog):
                 if audio.same_device_name(wanted, listed):
                     index = candidate
                     break
+        if index < 0 and keep_missing and value:
+            name = str(value)
+            if name.startswith(audio.DEVICE_TARGET_PREFIX):
+                name = name[len(audio.DEVICE_TARGET_PREFIX):].split(":", 1)[-1]
+            index = combo.count()
+            combo.addItem(f"{t('Unavailable')}: {' '.join(name.split())}", value)
         combo.setCurrentIndex(index if index >= 0 else 0)
 
     # What the drop-down needs beside the text itself: the item padding, the
@@ -5269,7 +5277,7 @@ class SettingsWindow(QDialog):
                          t(CONNECTION_LABELS[connection]) if connection
                          else ""))
         combo._cards_if_long(subs)
-        cls._select_data(combo, selected)
+        cls._select_data(combo, selected, keep_missing=True)
         cls._widen_device_popup(combo)
         combo.blockSignals(False)
 

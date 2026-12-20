@@ -1,7 +1,8 @@
-"""Windows text-selection toolbar: copy, translate, explain, summarise.
+"""Windows text-selection toolbar: copy, translate, explain, summarise, speak.
 
 When the user selects text in an app that exposes it through UI Automation
-TextPattern, a small toolbar appears next to the selection with four buttons.
+TextPattern, a small toolbar appears next to the selection with five buttons.
+Speak uses the local voice engine without changing the clipboard.
 Copy writes straight to the clipboard (offline); the three AI actions send
 only the selected text to Gemini and answer in the bottom-right notification
 card, whose own Copy button is the only path to the clipboard.
@@ -476,6 +477,7 @@ def _bar_icon(name, color=None):
                    '<path d="M9.5 9.3a2.6 2.6 0 1 1 3.6 2.4c-.9.4-1.1 1-1.1 1.9"/>'
                    '<circle cx="12" cy="16.8" r=".4"/>',
         "summarize": '<path d="M4 6h16M4 10h16M4 14h10M4 18h7"/>',
+        "speak": '<path d="M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8M19 5q7 7 0 14"/>',
     }
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" '
            f'viewBox="0 0 24 24" fill="none" stroke="{color}" '
@@ -507,7 +509,8 @@ class SelectionBar(QWidget):
     ACTIONS = (("copy", "Copy"),
                ("translate", "Translate"),
                ("explain", "Explain"),
-               ("summarize", "Summarize"))
+               ("summarize", "Summarize"),
+               ("speak", "Speak"))
 
     def __init__(self, parent=None):
         super().__init__(None, Qt.WindowType.Tool
@@ -593,7 +596,7 @@ class SelectionBar(QWidget):
             }}
         """)
         for kind, button in self.buttons.items():
-            button.setIcon(_bar_icon(kind, colors.text))
+            button.setIcon(_bar_icon(kind, colors.violet if kind == "speak" else colors.text))
 
     def show_busy(self, message):
         """Swap the buttons for a waiting line while the AI answers."""
@@ -733,6 +736,7 @@ class SelectionBarController(QObject):
 
     failed = pyqtSignal(str)
     result_ready = pyqtSignal(str, str)
+    speak_requested = pyqtSignal(str)
     # Fired on the GUI thread the moment an AI job leaves for the network,
     # so the owner can say "waiting" somewhere the bar itself cannot reach
     # (tray balloon). Carries the action kind: translate/explain/summarize.
@@ -879,7 +883,7 @@ class SelectionBarController(QObject):
         self._on_button(kind, text)
 
     def _on_button(self, kind, text):
-        if (kind not in ("copy",) + tuple(self.PROMPTS)
+        if (kind not in ("copy", "speak") + tuple(self.PROMPTS)
                 or not text.strip()):
             self._hide()
             return
@@ -895,7 +899,7 @@ class SelectionBarController(QObject):
             # this selection. A plain hide keeps the generation intact so
             # the worker's answer is still accepted when it lands.
             self._consumed = shown
-            if kind != "copy":
+            if kind in self.PROMPTS:
                 self.bar.show_busy(t(self.BUSY_TITLES[kind]) + "…")
                 self.action_started.emit(kind)
             else:
@@ -913,8 +917,8 @@ class SelectionBarController(QObject):
                     "stale", fresh if fresh is not None
                     and fresh.text.strip() else None, gen))
                 return
-            if kind == "copy":
-                self._settled.emit(("copy-ok", fresh, gen))
+            if kind in ("copy", "speak"):
+                self._settled.emit((kind + "-ok", fresh, gen))
                 return
             if len(fresh.text) > MAX_CHARS:
                 self._settled.emit(
@@ -961,6 +965,9 @@ class SelectionBarController(QObject):
         elif kind == "done":
             self._hide()
             self.result_ready.emit(*payload)
+        elif kind == "speak-ok":
+            self._hide()
+            self.speak_requested.emit(payload.text)
         elif kind == "copy-ok":
             QGuiApplication.clipboard().setText(payload.text)
             self._hide()

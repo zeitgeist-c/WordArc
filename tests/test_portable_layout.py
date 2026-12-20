@@ -49,6 +49,18 @@ print(json.dumps(dict(data=str(config.DATA_DIR), config=str(config.CONFIG_FILE),
         assert report["installed"] is not portable
 
 
+def test_installed_copy_ignores_stray_portable_marker(tmp_path, monkeypatch):
+    import brand
+    root = tmp_path / "WordArc"
+    root.mkdir()
+    monkeypatch.setenv("ProgramW6432", str(tmp_path))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(root / "WordArc.exe"))
+    (root / "WordArc.portable").touch()
+    (root / "unins000.dat").touch()
+    assert brand.portable_root() is None
+
+
 def test_portable_instance_suffix_distinguishes_roots_but_not_aliases(tmp_path):
     from wordarc import _portable_instance_suffix
 

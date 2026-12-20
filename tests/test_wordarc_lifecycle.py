@@ -164,6 +164,48 @@ def _speak_controller(**overrides):
     return controller, messages, clipboard
 
 
+def test_selection_reads_at_saved_speed_without_copying():
+    controller, messages, clipboard = _speak_controller(tts_speed=1.15)
+    with mock.patch.object(wordarc.QApplication, "clipboard", return_value=clipboard):
+        controller._read_text("Seçim")
+    controller.tts.speak.assert_called_once_with("Seçim", 1.15)
+    clipboard.setText.assert_not_called()
+    assert not messages
+
+
+def test_audio_shortcut_uses_saved_recording_devices():
+    controller = _controller(True)
+    controller.conf = {"mic_target": "Dictation", "audio_record_mic_target": "Desk",
+                       "audio_record_system_target": "Output"}
+    controller.audio_recorder = mock.Mock(active=False)
+    controller._start_audio_record = mock.Mock()
+    controller._toggle_audio_record()
+    options = controller._start_audio_record.call_args.args[0]
+    assert options["mic_target"] == "Desk"
+    assert options["system_target"] == "Output"
+
+
+def test_audio_controls_work_without_settings_window():
+    controller = _controller(True)
+    controller.settings_window = None
+    controller.audio_hud = mock.Mock()
+    controller.audio_recorder = mock.Mock()
+    controller._refresh_tray = mock.Mock()
+    controller.audio_recorder.start.return_value = False
+    controller._start_audio_record({})
+    controller.audio_hud.show_recording.assert_not_called()
+    controller.audio_recorder.start.return_value = True
+    controller._start_audio_record({})
+    controller.audio_hud.show_recording.assert_called_once()
+    controller._on_audio_rec_elapsed(42)
+    controller.audio_hud.set_seconds.assert_called_once_with(42)
+    controller._on_audio_rec_paused(True)
+    controller.audio_hud.set_paused.assert_called_once_with(True)
+    controller._stop_audio_record()
+    controller.audio_hud.hide.assert_called_once()
+    controller.audio_recorder.stop.assert_called_once()
+
+
 def test_speak_empty_result_warns_without_calling_tts():
 
     controller, messages, clipboard = _speak_controller()

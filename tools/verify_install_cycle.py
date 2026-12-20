@@ -14,6 +14,17 @@ from brand import BRAND
 from tools.build_vulkan import FILES, digest
 
 
+def assert_unregistered(app_id):
+    import winreg
+    uninstall_key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{" + app_id + "}_is1"
+    for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, uninstall_key, 0, winreg.KEY_READ | view):
+                raise AssertionError("isolated install was registered as a real application")
+        except FileNotFoundError:
+            pass
+
+
 def run(args):
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=False)
@@ -44,6 +55,7 @@ def run(args):
     try:
         subprocess.run([str(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOICONS",
                         "/TASKS=", "/LOG=" + str(work / "setup.log")], env=env, check=True, timeout=180)
+        assert_unregistered(app_id)
         assert digest(older) == digest(args.inner), "the old executable was not upgraded"
         helpers = install / "helpers"
         expected = json.loads((helpers / "manifest.json").read_text(encoding="utf-8"))["sha256"]
@@ -64,14 +76,7 @@ def run(args):
                             "/LOG=" + str(work / "uninstall.log")], env=env, check=True, timeout=120)
     assert not older.exists() and not (install / "helpers" / "WordArcUpdate.exe").exists()
     assert not (install / "native" / "whisper-vulkan" / "whisper-cli.exe").exists()
-    import winreg
-    uninstall_key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{" + app_id + "}_is1"
-    for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, uninstall_key, 0, winreg.KEY_READ | view):
-                raise AssertionError("isolated uninstall registration was not removed")
-        except FileNotFoundError:
-            pass
+    assert_unregistered(app_id)
     assert sentinel.read_text(encoding="utf-8") == "keep user data"
     assert settings.read_text(encoding="utf-8") == "{}"
     print("INSTALL CYCLE OK: replaced old executable, verified helper and Vulkan, opened installed binary, preserved isolated data")

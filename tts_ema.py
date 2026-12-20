@@ -49,6 +49,7 @@ except ModuleNotFoundError:  # pragma: no cover - missing optional dependency
 _log = logging.getLogger("wordarc.tts_ema")
 
 REPO = "ozcancelik/ema-lightning-onnx"
+REVISION = "13c431db0356b2f7fafb1247cd823ec0d777c820"
 FILES = ("text.onnx", "sound.onnx", "decoder.onnx", "meta.json")
 SAMPLE_RATE = 48000
 FRAMES_PER_SECOND = 25
@@ -227,7 +228,7 @@ def ensure_models(progress=None):
     root.mkdir(parents=True, exist_ok=True)
     if progress:
         progress(t("Downloading the Turkish voice model (~34 MB)…"))
-    snapshot_download(repo_id=REPO, local_dir=str(root),
+    snapshot_download(repo_id=REPO, revision=REVISION, local_dir=str(root),
                       allow_patterns=list(FILES),
                       tqdm_class=_SilentProgress)
     if not models_ready(root):
