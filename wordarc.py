@@ -51,6 +51,7 @@ import audio_recorder  # noqa: E402
 import config as cfg  # noqa: E402
 import diagnostics  # noqa: E402
 import hotkey  # noqa: E402
+import media_tools  # noqa: E402
 import meeting  # noqa: E402
 import paste  # noqa: E402
 import tts_ema  # noqa: E402
@@ -311,6 +312,28 @@ class _SetupWorker(QObject):
         self.ready.emit()
 
 
+class _VideoExportWorker(QObject):
+    finished = pyqtSignal(str, str)  # output_path, kind ("gif" | "mp4")
+    failed = pyqtSignal(str)
+
+    def __init__(self, source_path, kind):
+        super().__init__()
+        self.source_path = source_path
+        self.kind = kind
+
+    def run(self):
+        try:
+            if self.kind == "gif":
+                out = media_tools.export_gif(self.source_path)
+            else:
+                out = media_tools.compress_video(self.source_path)
+        except Exception as exc:
+            logging.getLogger("wordarc.screen_recorder").warning("video export failed: %s", exc)
+            self.failed.emit(str(exc))
+            return
+        self.finished.emit(out, self.kind)
+
+
 class WordArc:
     def __init__(self, app, conf=None):
         self.app = app
@@ -382,6 +405,8 @@ class WordArc:
         self.audio_hud.set_corner(self.conf["overlay_corner"])
         self.audio_hud.pause_requested.connect(self._pause_audio_record)
         self.audio_hud.stop_requested.connect(self._stop_audio_record)
+        self.audio_hud.cancel_requested.connect(self._cancel_audio_record)
+        self.audio_recorder.levels.connect(self._on_audio_rec_levels)
         self.audio_recorder.elapsed.connect(self._on_audio_rec_elapsed)
         self.audio_recorder.paused_changed.connect(self._on_audio_rec_paused)
         self.audio_recorder.stopped.connect(self._on_audio_rec_stopped)
@@ -392,6 +417,7 @@ class WordArc:
         self.screen_hud.set_corner(self.conf["overlay_corner"])
         self.screen_hud.pause_requested.connect(self.screen_recorder.toggle_pause)
         self.screen_hud.stop_requested.connect(self.screen_recorder.stop)
+        self.screen_hud.cancel_requested.connect(self._cancel_screen_record)
         self.screen_recorder.state_changed.connect(self._on_screen_rec_state)
         self.screen_recorder.elapsed.connect(self._on_screen_rec_elapsed)
         self.screen_recorder.paused_changed.connect(self._on_screen_rec_paused)
@@ -430,6 +456,8 @@ class WordArc:
         self.screenshot_controller.failed.connect(self._on_screenshot_failed)
         self.screenshot_controller.all_screens_saved.connect(
             self._on_all_screens_saved)
+        self.screenshot_controller.screenshot_saved.connect(
+            self._on_screenshot_saved)
         self.screenshot_controller.preferences_saved.connect(
             self._on_screenshot_preferences_saved)
         self.screenshot_controller.ocr_done.connect(self._on_screenshot_ocr)
@@ -708,12 +736,34 @@ class WordArc:
     def _on_all_screens_saved(self, path):
         logging.getLogger("wordarc.screenshot").info(
             "all screens saved: %s", path)
-        if self.tray.isVisible():
-            self.tray.showMessage(
-                BRAND.name,
-                t("All screens saved and copied: {name}",
-                  name=os.path.basename(path)),
-                QSystemTrayIcon.MessageIcon.Information, 3000)
+        shot = Path(path).absolute()
+        msg = t("All screens saved and copied: {name}", name=shot.name)
+        meta = media_tools.file_meta_line(shot, dimensions=media_tools.image_dimensions(shot))
+        if meta:
+            msg = f"{msg}\n{meta}"
+        self._refresh_screenshots_ui()
+        self._notify_saved_file(
+            t("Screenshot"),
+            msg,
+            shot,
+            on_deleted=self._refresh_screenshots_ui,
+        )
+
+    def _on_screenshot_saved(self, path):
+        logging.getLogger("wordarc.screenshot").info(
+            "screenshot saved: %s", path)
+        shot = Path(path).absolute()
+        msg = t("Screenshot saved: {name}", name=shot.name)
+        meta = media_tools.file_meta_line(shot, dimensions=media_tools.image_dimensions(shot))
+        if meta:
+            msg = f"{msg}\n{meta}"
+        self._refresh_screenshots_ui()
+        self._notify_saved_file(
+            t("Screenshot"),
+            msg,
+            shot,
+            on_deleted=self._refresh_screenshots_ui,
+        )
 
     def _stop_speaking(self, *_):
         self.tts.stop()
@@ -763,28 +813,35 @@ class WordArc:
 
     def _tts_nothing_selected(self):
         if self.tray.isVisible():
-            self.tray.showMessage(BRAND.name, t("Could not read the selection."),
+            self.tray.showMessage(t("Read aloud"), t("Could not read the selection."),
                                   QSystemTrayIcon.MessageIcon.Warning, 4000)
 
     def _on_speak_finished(self, path, seconds):
-        if path and self.tray.isVisible():
-            self.tray.showMessage(
-                BRAND.name, t("Reading finished: {name}", name=path),
-                QSystemTrayIcon.MessageIcon.Information, 5000)
+        if path:
+            audio_file = Path(path).absolute()
+            msg = t("Reading finished: {name}", name=audio_file.name)
+            meta = media_tools.file_meta_line(audio_file, duration=seconds)
+            if meta:
+                msg = f"{msg}\n{meta}"
+            self._notify_saved_file(
+                t("Read aloud"),
+                msg,
+                audio_file,
+            )
 
     def _on_speak_failed(self, message):
         if message == t("Reading stopped."):
             return
         logging.getLogger("wordarc.tts").warning("speak failed: %s", message)
         if self.tray.isVisible():
-            self.tray.showMessage(BRAND.name,
+            self.tray.showMessage(t("Read aloud"),
                                   t("Failed: {error}", error=message),
                                   QSystemTrayIcon.MessageIcon.Warning, 5000)
 
     def _on_screenshot_failed(self, message):
         logging.getLogger("wordarc.screenshot").warning("capture failed: %s", message)
         if self.tray.isVisible():
-            self.tray.showMessage(BRAND.name, message,
+            self.tray.showMessage(t("Screenshot"), message,
                                   QSystemTrayIcon.MessageIcon.Warning, 5000)
 
     def _cancel_selection_notice(self):
@@ -840,7 +897,7 @@ class WordArc:
             return
         QApplication.clipboard().setText(text)
         if self.tray.isVisible():
-            self.tray.showMessage(BRAND.name, t("Text extracted — copied to the clipboard."),
+            self.tray.showMessage(t("Screenshot"), t("Text extracted — copied to the clipboard."),
                                   QSystemTrayIcon.MessageIcon.Information, 4000)
 
     def _on_screenshot_speak(self, text):
@@ -854,7 +911,7 @@ class WordArc:
     def _read_text(self, text, *, capture=False):
         if self.tts.busy:
             if self.tray.isVisible():
-                self.tray.showMessage(BRAND.name, t("Already reading…"),
+                self.tray.showMessage(t("Read aloud"), t("Already reading…"),
                                       QSystemTrayIcon.MessageIcon.Warning, 4000)
             return
         try:
@@ -862,7 +919,7 @@ class WordArc:
         except (TypeError, ValueError):
             speed = 0.9
         if capture and self.tray.isVisible():
-            self.tray.showMessage(BRAND.name, t("Reading the capture…"),
+            self.tray.showMessage(t("Read aloud"), t("Reading the capture…"),
                                   QSystemTrayIcon.MessageIcon.Information, 4000)
         self.tts.speak(text, speed)
 
@@ -1401,7 +1458,7 @@ class WordArc:
             self.meeting_operation.transition(operation.State.IDLE)
             self._set_meeting_state(M_IDLE)
             self.tray.showMessage(
-                "WordArc",
+                t("Meeting"),
                 t("Recording saved. The previous meeting is still being written "
                   "up, so start this one from Settings → Meeting when it is done."),
                 QSystemTrayIcon.MessageIcon.Information, 10000,
@@ -1429,10 +1486,25 @@ class WordArc:
             self.meeting_operation.transition(operation.State.IDLE)
         self._set_meeting_state(M_IDLE)
         doc_path, _ = cfg.meeting_paths(base)
+        doc_file = Path(doc_path).absolute()
         self.overlay.show_done(t("Meeting written up: {title}", title=title), 5000)
-        self.tray.showMessage(
-            t("WordArc: the meeting is written up"), f"{title}\n{doc_path}",
-            QSystemTrayIcon.MessageIcon.Information, 10000,
+
+        def _delete_meeting(meeting_base=base):
+            try:
+                cfg.delete_meetings([meeting_base])
+            except OSError as exc:
+                self.tray.notify(t("Meeting"), t("Failed: {error}", error=exc),
+                                 warning=True, timeout=7000)
+                return
+            window = getattr(self, "settings_window", None)
+            if window is not None and hasattr(window, "_load_meetings"):
+                window._load_meetings()
+
+        self._notify_saved_file(
+            t("Meeting"),
+            f"{title}\n{doc_file.name}",
+            doc_file,
+            delete_action=_delete_meeting,
         )
 
     def _on_meeting_failed(self, base, error):
@@ -1449,12 +1521,18 @@ class WordArc:
         first_line = error.strip().splitlines()[0]
         self.overlay.show_error(t("Meeting failed: {error}", error=first_line))
         _doc, wav_path = cfg.meeting_paths(base)
-        self.tray.showMessage(
-            t("WordArc: the meeting could not be written up"),
+        wav_file = Path(wav_path).absolute()
+        self.tray.notify(
+            t("Meeting"),
             t("{error}\n\nThe recording has been kept at {path}. Settings → "
               "Meeting can try again.",
               error=error, path=wav_path),
-            QSystemTrayIcon.MessageIcon.Warning, 12000,
+            warning=True,
+            timeout=20000,
+            actions=[
+                (t("Open the folder"), lambda p=wav_file.parent: self._open_saved_path(p, t("Meeting"))),
+                (t("Open content"), lambda p=wav_file: self._open_saved_path(p, t("Meeting"))),
+            ],
         )
 
     def _on_meeting_cancelled(self, base):
@@ -1483,7 +1561,7 @@ class WordArc:
         if self.meeting_state != M_RECORDING:
             return
         self.tray.showMessage(
-            "WordArc",
+            t("Meeting"),
             t("The recording stopped on its own; the sound device may have gone "
               "away. Keeping what was captured."),
             QSystemTrayIcon.MessageIcon.Warning, 10000,
@@ -1519,7 +1597,7 @@ class WordArc:
             if path:
                 self._notify_dictation(warning, path)
             else:
-                self.tray.showMessage(t("WordArc: cleanup failed"), warning,
+                self.tray.showMessage(t("Dictation"), warning,
                                       QSystemTrayIcon.MessageIcon.Warning, 10000)
         else:
             action = t("Pasted") if self.conf["auto_paste"] else t("Copied")
@@ -1606,10 +1684,15 @@ class WordArc:
             output_dir=opts.get("output_dir") or None,
         )
         if ok:
-            self.audio_hud.show_recording(t("Sound"))
+            self.audio_hud.show_recording(t("Sound"), show_level=True)
             if self.settings_window is not None:
                 self.settings_window.set_audio_recording_state("recording", t("Recording…"), paused=False)
             self._refresh_tray()
+
+    def _on_audio_rec_levels(self, mic_peak, sys_peak):
+        hud = getattr(self, "audio_hud", None)
+        if hud is not None and hud.isVisible():
+            hud.set_level(max(mic_peak, sys_peak))
 
     def _pause_audio_record(self):
         ar = getattr(self, "audio_recorder", None)
@@ -1652,16 +1735,22 @@ class WordArc:
             )
         self._refresh_tray()
 
-    def _on_audio_rec_stopped(self, path, _duration):
+    def _on_audio_rec_stopped(self, path, duration):
         self.audio_hud.hide()
+        audio_file = Path(path).absolute()
         if self.settings_window is not None:
             self.settings_window.set_audio_recording_state(
                 "idle", t("Saved: {path}", path=path), paused=False)
-        if self.tray.isVisible():
-            self.tray.showMessage(
-                BRAND.name, t("Audio recording saved: {name}", name=os.path.basename(path)),
-                QSystemTrayIcon.MessageIcon.Information, 5000,
-            )
+        msg = t("Audio recording saved: {name}", name=audio_file.name)
+        meta = media_tools.file_meta_line(audio_file, duration=duration)
+        if meta:
+            msg = f"{msg}\n{meta}"
+        self._notify_saved_file(
+            t("Audio recording"),
+            msg,
+            audio_file,
+            on_deleted=self._refresh_audio_recordings_ui,
+        )
         self._refresh_tray()
 
     def _on_audio_rec_failed(self, message):
@@ -1670,7 +1759,7 @@ class WordArc:
         if self.settings_window is not None:
             self.settings_window.set_audio_recording_state("idle", message, paused=False)
         if self.tray.isVisible():
-            self.tray.showMessage(BRAND.name, message, QSystemTrayIcon.MessageIcon.Warning, 5000)
+            self.tray.showMessage(t("Audio recording"), message, QSystemTrayIcon.MessageIcon.Warning, 5000)
         recorder = getattr(self, "audio_recorder", None)
         if recorder is not None and recorder.active:
             recorder.stop()
@@ -1700,6 +1789,7 @@ class WordArc:
             "fps": int(self.conf.get("screen_record_fps", 30) or 30),
             "output_format": self.conf.get("screen_record_format", "mp4"),
             "draw_cursor": bool(self.conf.get("screen_record_cursor", True)),
+            "countdown": bool(self.conf.get("screen_record_countdown", False)),
             "include_mic": bool(self.conf.get("screen_record_include_mic", True)),
             "include_system": bool(self.conf.get("screen_record_include_system", True)),
             "mic_target": self.conf.get("mic_target", ""),
@@ -1719,6 +1809,7 @@ class WordArc:
             "fps": int(self.conf.get("screen_record_fps", 30) or 30),
             "output_format": self.conf.get("screen_record_format", "mp4"),
             "draw_cursor": bool(self.conf.get("screen_record_cursor", True)),
+            "countdown": bool(self.conf.get("screen_record_countdown", False)),
             "include_mic": bool(self.conf.get("screen_record_include_mic", True)),
             "include_system": bool(self.conf.get("screen_record_include_system", True)),
             "mic_target": self.conf.get("mic_target", ""),
@@ -1727,6 +1818,34 @@ class WordArc:
         })
 
     def _start_screen_record(self, opts):
+        sr = getattr(self, "screen_recorder", None)
+        if sr is None or sr.active:
+            return
+        old = getattr(self, "_screen_countdown", None)
+        if old is not None:
+            old.cancel()
+            self._screen_countdown = None
+        if opts.get("countdown"):
+            countdown = screen_recorder.ScreenRecordCountdown(3)
+            self._screen_countdown = countdown
+            pending = dict(opts)
+
+            def _go():
+                if self._screen_countdown is countdown:
+                    self._screen_countdown = None
+                self._launch_screen_record(pending)
+
+            def _cancel():
+                if self._screen_countdown is countdown:
+                    self._screen_countdown = None
+
+            countdown.finished.connect(_go)
+            countdown.cancelled.connect(_cancel)
+            countdown.start()
+            return
+        self._launch_screen_record(opts)
+
+    def _launch_screen_record(self, opts):
         sr = getattr(self, "screen_recorder", None)
         if sr is None:
             return
@@ -1771,6 +1890,10 @@ class WordArc:
             sr.stop()
 
     def _cancel_screen_record(self):
+        countdown = getattr(self, "_screen_countdown", None)
+        if countdown is not None:
+            self._screen_countdown = None
+            countdown.cancel()
         sr = getattr(self, "screen_recorder", None)
         if sr is not None:
             sr.cancel()
@@ -1801,7 +1924,7 @@ class WordArc:
             self.screen_hud.set_paused(paused)
         self._refresh_tray()
 
-    def _on_screen_rec_stopped(self, paths, _duration):
+    def _on_screen_rec_stopped(self, paths, duration):
         if getattr(self, "screen_hud", None) is not None:
             self.screen_hud.hide()
         joined = ", ".join(os.path.basename(p) for p in paths)
@@ -1810,20 +1933,108 @@ class WordArc:
                 "idle", t("Saved: {path}", path=joined), paused=False)
         for path in paths:
             video = Path(path).absolute()
-            self.tray.notify(t("Screen recording"),
-                             t("Screen recording saved: {name}", name=video.name),
-                             actions=[
-                                 (t("Open the folder"), lambda p=video.parent: self._open_recording_path(p)),
-                                 (t("Open video"), lambda p=video: self._open_recording_path(p)),
-                             ], timeout=15000)
+            msg = t("Screen recording saved: {name}", name=video.name)
+            meta = media_tools.file_meta_line(video, duration=duration)
+            if meta:
+                msg = f"{msg}\n{meta}"
+            self._notify_saved_file(
+                t("Screen recording"),
+                msg,
+                video,
+                on_deleted=self._refresh_screen_recordings_ui,
+            )
         self._refresh_tray()
 
-    def _open_recording_path(self, path):
+    def _export_screen_recording(self, path, kind):
+        if getattr(self, "_video_export_worker", None) is not None:
+            return
+        worker_obj = _VideoExportWorker(path, kind)
+        self._video_export_worker = worker_obj
+        worker_obj.finished.connect(self._on_video_export_finished)
+        worker_obj.failed.connect(self._on_video_export_failed)
+        self.tray.notify(t("Screen recording"), t("Exporting…"), key="video_export", pending=True)
+        threading.Thread(target=worker_obj.run, daemon=True, name="wordarc-vid-export").start()
+
+    def _on_video_export_finished(self, out_path, kind):
+        self._video_export_worker = None
+        self.tray.cancel("video_export")
+        target = Path(out_path).absolute()
+        self._refresh_screen_recordings_ui()
+        key = "GIF saved: {name}" if kind == "gif" else "Compressed video saved: {name}"
+        msg = t(key, name=target.name)
+        meta = media_tools.file_meta_line(target)
+        if meta:
+            msg = f"{msg}\n{meta}"
+        self._notify_saved_file(
+            t("Screen recording"),
+            msg,
+            target,
+            on_deleted=self._refresh_screen_recordings_ui,
+        )
+
+    def _on_video_export_failed(self, error):
+        self._video_export_worker = None
+        self.tray.notify(
+            t("Screen recording"),
+            t("Failed: {error}", error=error),
+            key="video_export",
+            warning=True,
+            timeout=7000,
+        )
+
+    def _refresh_screenshots_ui(self):
+        window = getattr(self, "settings_window", None)
+        if window is not None and hasattr(window, "_load_screenshots"):
+            window._load_screenshots()
+
+    def _refresh_audio_recordings_ui(self):
+        window = getattr(self, "settings_window", None)
+        if window is not None and hasattr(window, "_load_audio_recordings"):
+            window._load_audio_recordings()
+
+    def _refresh_screen_recordings_ui(self):
+        window = getattr(self, "settings_window", None)
+        if window is not None and hasattr(window, "_load_screen_recordings"):
+            window._load_screen_recordings()
+
+    def _open_recording_path(self, path, title=None):
+        self._open_saved_path(path, title=title)
+
+    def _open_saved_path(self, path, title=None):
         from PyQt6.QtCore import QUrl
         from PyQt6.QtGui import QDesktopServices
-        if not path.exists() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
-            self.tray.notify(t("Screen recording"), t("Failed: {error}", error=str(path)),
+        target = Path(path)
+        if not target.exists() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(target))):
+            self.tray.notify(title or t("Screen recording"), t("Failed: {error}", error=str(target)),
                              warning=True, timeout=7000)
+
+    def _delete_saved_file(self, path, title, *, on_deleted=None):
+        target = Path(path)
+        try:
+            media_tools.trash_file(target)
+        except OSError as exc:
+            self.tray.notify(title, t("Failed: {error}", error=exc),
+                             warning=True, timeout=7000)
+            return
+        if on_deleted is not None:
+            on_deleted()
+
+    def _notify_saved_file(self, title, message, path, *, timeout=15000,
+                           on_deleted=None, delete_action=None):
+        target = Path(path).absolute()
+        delete_cb = delete_action or (
+            lambda p=target, ttl=title, cb=on_deleted: self._delete_saved_file(p, ttl, on_deleted=cb)
+        )
+        self.tray.notify(
+            title,
+            message,
+            actions=[
+                (t("Open the folder"), lambda p=target.parent, ttl=title: self._open_saved_path(p, ttl)),
+                (t("Open content"), lambda p=target, ttl=title: self._open_saved_path(p, ttl)),
+                (t("Delete"), delete_cb, "danger"),
+            ],
+            timeout=timeout,
+        )
 
     def _on_screen_rec_failed(self, message):
         if getattr(self, "screen_hud", None) is not None:
@@ -1831,7 +2042,7 @@ class WordArc:
         if self.settings_window is not None and hasattr(self.settings_window, "set_screen_recording_state"):
             self.settings_window.set_screen_recording_state("idle", message, paused=False)
         if self.tray.isVisible():
-            self.tray.showMessage(BRAND.name, message, QSystemTrayIcon.MessageIcon.Warning, 5000)
+            self.tray.showMessage(t("Screen recording"), message, QSystemTrayIcon.MessageIcon.Warning, 5000)
         self._refresh_tray()
 
     def _window_record(self, kind):
@@ -2127,6 +2338,12 @@ class WordArc:
             self.settings_window.screenshot_target_requested.connect(
                 lambda kind, val: self.screenshot_controller.start_for_target(
                     kind, val, self.settings_window))
+            self.settings_window.screenshot_ocr_file_requested.connect(
+                self.screenshot_controller.ocr_file)
+            self.settings_window.screenshot_translate_file_requested.connect(
+                self.screenshot_controller.translate_file)
+            self.settings_window.video_export_requested.connect(
+                self._export_screen_recording)
             self.settings_window.audio_record_requested.connect(
                 self._start_audio_record)
             self.settings_window.audio_record_pause_requested.connect(
@@ -2305,9 +2522,12 @@ class WordArc:
 
     def _apply_settings(self):
         theme.ThemeManager.apply(self.conf["theme_mode"], self.app)
+        if hasattr(self.tray, "restyle"):
+            self.tray.restyle()
         self.overlay.corner = self.conf["overlay_corner"]
         for hud in (self.audio_hud, self.screen_hud):
             hud.set_corner(self.overlay.corner)
+            hud._apply_theme()
         overlay.set_meter(self.conf.get("overlay_meter") or "spectrum")
         selection = getattr(self, "selection_controller", None)
         if selection is not None:
@@ -2360,6 +2580,10 @@ class WordArc:
         ar = getattr(self, "audio_recorder", None)
         if ar is not None:
             ar.stop(wait=True)
+        countdown = getattr(self, "_screen_countdown", None)
+        if countdown is not None:
+            self._screen_countdown = None
+            countdown.cancel()
         sr = getattr(self, "screen_recorder", None)
         if sr is not None:
             sr.stop(wait=True)

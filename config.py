@@ -610,6 +610,7 @@ DEFAULTS = {
     "screen_record_include_mic": True,
     "screen_record_include_system": True,
     "screen_record_cursor": True,
+    "screen_record_countdown": False,
     "screen_record_crop_tab": True,
     "screen_record_directory": "",
     "screen_record_shortcut": "",

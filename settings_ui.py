@@ -35,9 +35,11 @@ import i18n
 import hotkey
 import livespeech
 import localspeech
+import media_tools
 import overlay
 import meeting
 import screen_recorder
+import screenshot_capture
 import sounds
 import startup
 import theme
@@ -1493,6 +1495,8 @@ class SettingsWindow(QDialog):
     screenshot_requested = pyqtSignal(str)
     screenshot_speak_requested = pyqtSignal(str)
     screenshot_target_requested = pyqtSignal(str, int)
+    screenshot_ocr_file_requested = pyqtSignal(str)
+    screenshot_translate_file_requested = pyqtSignal(str)
     screenshot_failed = pyqtSignal(str)
     audio_record_requested = pyqtSignal(dict)
     audio_record_pause_requested = pyqtSignal()
@@ -1503,6 +1507,7 @@ class SettingsWindow(QDialog):
     screen_record_stop_requested = pyqtSignal()
     screen_record_cancel_requested = pyqtSignal()
     screen_record_region_pick_requested = pyqtSignal()
+    video_export_requested = pyqtSignal(str, str)
     cancel_requested = pyqtSignal(str)
     applied = pyqtSignal()
     language_changed = pyqtSignal()
@@ -4157,7 +4162,7 @@ class SettingsWindow(QDialog):
         if not path:
             return
         try:
-            os.unlink(path)
+            media_tools.trash_file(path)
         except OSError as exc:
             warn_box(self, t("Error"), str(exc))
         self._load_audio_recordings()
@@ -4294,6 +4299,13 @@ class SettingsWindow(QDialog):
         self.screen_rec_list.itemDoubleClicked.connect(self._open_screen_rec)
         open_btn = QPushButton(t("Open"))
         open_btn.clicked.connect(self._open_screen_rec)
+        transcribe_btn = QPushButton(t("Transcribe"))
+        transcribe_btn.setObjectName("accentButton")
+        transcribe_btn.clicked.connect(self._transcribe_screen_rec)
+        gif_btn = QPushButton(t("Export GIF"))
+        gif_btn.clicked.connect(self._export_screen_rec_gif)
+        compress_btn = QPushButton(t("Compress MP4"))
+        compress_btn.clicked.connect(self._compress_screen_rec_mp4)
         folder_btn = QPushButton(t("Open the folder"))
         folder_btn.clicked.connect(self._open_screen_rec_folder)
         del_btn = QPushButton(t("Delete selected"))
@@ -4304,7 +4316,10 @@ class SettingsWindow(QDialog):
 
         recent = self._card("Recordings", [
             self.screen_rec_list,
-            self._button_grid(open_btn, folder_btn, del_btn, rel_btn, single_below=330),
+            self._button_grid(
+                open_btn, transcribe_btn, gif_btn, compress_btn,
+                folder_btn, del_btn, rel_btn, single_below=330,
+            ),
         ])
         recent.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         self._refresh_screen_targets("screen")
@@ -4317,6 +4332,7 @@ class SettingsWindow(QDialog):
         for fmt in screen_recorder.VIDEO_FORMATS:
             self.screen_record_format.addItem(fmt.upper(), fmt)
         self.screen_record_cursor = QCheckBox(t("Show mouse cursor"))
+        self.screen_record_countdown = QCheckBox(t("3-second countdown before recording"))
         self.screen_rec_dir = QLineEdit()
         browse = QPushButton(t("Choose folder…"))
         browse.clicked.connect(self._choose_screen_rec_directory)
@@ -4324,6 +4340,7 @@ class SettingsWindow(QDialog):
         card = self._card("Screen recording settings", [
             ("Format", self.screen_record_format),
             self.screen_record_cursor,
+            self.screen_record_countdown,
             ("Save folder", self._row(self.screen_rec_dir, browse)),
             ("Shortcut", self.screen_record_shortcut),
         ])
@@ -4433,6 +4450,7 @@ class SettingsWindow(QDialog):
             "fps": int(self.screen_record_fps.currentData() or 30),
             "output_format": self.screen_record_format.currentData() or "mp4",
             "draw_cursor": self.screen_record_cursor.isChecked(),
+            "countdown": self.screen_record_countdown.isChecked(),
             "include_mic": self.screen_record_include_mic.isChecked(),
             "include_system": self.screen_record_include_system.isChecked(),
             "mic_target": self.conf.get("mic_target", ""),
@@ -4477,6 +4495,23 @@ class SettingsWindow(QDialog):
         if path and os.path.isfile(path):
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
+    def _transcribe_screen_rec(self):
+        path = self._selected_screen_rec_path()
+        if not path or not os.path.isfile(path):
+            return
+        self.navigate_to("audio_file")
+        self._select_file(path)
+
+    def _export_screen_rec_gif(self):
+        path = self._selected_screen_rec_path()
+        if path and os.path.isfile(path):
+            self.video_export_requested.emit(path, "gif")
+
+    def _compress_screen_rec_mp4(self):
+        path = self._selected_screen_rec_path()
+        if path and os.path.isfile(path):
+            self.video_export_requested.emit(path, "mp4")
+
     def _open_screen_rec_folder(self):
         custom = self.screen_rec_dir.text().strip() if hasattr(self, "screen_rec_dir") else ""
         folder = custom or str(screen_recorder.default_video_dir(self.conf))
@@ -4488,7 +4523,7 @@ class SettingsWindow(QDialog):
         if not path:
             return
         try:
-            os.unlink(path)
+            media_tools.trash_file(path)
         except OSError as exc:
             warn_box(self, t("Error"), str(exc))
         self._load_screen_recordings()
@@ -4549,7 +4584,91 @@ class SettingsWindow(QDialog):
             capture_target_btn,
         ])
         self._refresh_screenshot_targets()
-        return Workspace(self._column([capture]), self._column([picker]))
+
+        self.screenshot_list = EmptyListWidget(t("No screenshots yet."))
+        self.screenshot_list.setMinimumHeight(180)
+        self.screenshot_list.itemDoubleClicked.connect(self._open_screenshot)
+        shot_open = QPushButton(t("Open"))
+        shot_open.clicked.connect(self._open_screenshot)
+        shot_copy = QPushButton(t("Copy"))
+        shot_copy.clicked.connect(self._copy_screenshot)
+        shot_ocr = QPushButton(t("Read text (OCR)"))
+        shot_ocr.clicked.connect(self._ocr_screenshot)
+        shot_translate = QPushButton(t("Translate"))
+        shot_translate.clicked.connect(self._translate_screenshot)
+        shot_folder = QPushButton(t("Open the folder"))
+        shot_folder.clicked.connect(self._open_screenshot_folder)
+        shot_del = QPushButton(t("Delete selected"))
+        shot_del.setObjectName("dangerButton")
+        shot_del.clicked.connect(self._delete_screenshot)
+        shot_rel = QPushButton(t("Reload"))
+        shot_rel.clicked.connect(self._load_screenshots)
+
+        recent_shots = self._card("Screenshots", [
+            self.screenshot_list,
+            self._button_grid(
+                shot_open, shot_copy, shot_ocr, shot_translate,
+                shot_folder, shot_del, shot_rel, single_below=330,
+            ),
+        ])
+        recent_shots.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        self._load_screenshots()
+        return Workspace(self._column([capture, picker]), self._column([recent_shots]))
+
+    def _load_screenshots(self):
+        if not hasattr(self, "screenshot_list"):
+            return
+        self.screenshot_list.clear()
+        custom = self.screenshot_directory.text().strip() if hasattr(self, "screenshot_directory") else self.conf.get("screenshot_directory", "")
+        for row in media_tools.list_screenshots(custom or None):
+            item = QListWidgetItem(f"{row['name']} · {media_tools.format_size(row['size'])}")
+            item.setData(Qt.ItemDataRole.UserRole, row["path"])
+            self.screenshot_list.addItem(item)
+
+    def _selected_screenshot_path(self):
+        item = self.screenshot_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else ""
+
+    def _open_screenshot(self, *_):
+        path = self._selected_screenshot_path()
+        if path and os.path.isfile(path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _copy_screenshot(self):
+        path = self._selected_screenshot_path()
+        if not path or not os.path.isfile(path):
+            return
+        image = media_tools.load_image_file(path)
+        if image.isNull():
+            warn_box(self, t("Error"), t("Could not open the image file."))
+            return
+        screenshot_capture.copy_image_to_clipboard(image)
+
+    def _ocr_screenshot(self):
+        path = self._selected_screenshot_path()
+        if path and os.path.isfile(path):
+            self.screenshot_ocr_file_requested.emit(path)
+
+    def _translate_screenshot(self):
+        path = self._selected_screenshot_path()
+        if path and os.path.isfile(path):
+            self.screenshot_translate_file_requested.emit(path)
+
+    def _open_screenshot_folder(self):
+        custom = self.screenshot_directory.text().strip() if hasattr(self, "screenshot_directory") else ""
+        folder = custom or str(default_save_folder())
+        os.makedirs(folder, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def _delete_screenshot(self):
+        path = self._selected_screenshot_path()
+        if not path:
+            return
+        try:
+            media_tools.trash_file(path)
+        except OSError as exc:
+            warn_box(self, t("Error"), str(exc))
+        self._load_screenshots()
 
     def _refresh_screenshot_targets(self, *_):
         if not hasattr(self, "screenshot_target_combo"):
@@ -4888,6 +5007,7 @@ class SettingsWindow(QDialog):
         self.screen_record_include_mic.setChecked(bool(conf.get("screen_record_include_mic", True)))
         self.screen_record_include_system.setChecked(bool(conf.get("screen_record_include_system", True)))
         self.screen_record_cursor.setChecked(bool(conf.get("screen_record_cursor", True)))
+        self.screen_record_countdown.setChecked(bool(conf.get("screen_record_countdown", False)))
         self.screen_record_crop_tab.setChecked(bool(conf.get("screen_record_crop_tab", True)))
         self.screen_rec_dir.setText(conf.get("screen_record_directory", "") or "")
         self.screen_record_shortcut.setCurrentText(conf.get("screen_record_shortcut", "") or "")
@@ -4900,6 +5020,7 @@ class SettingsWindow(QDialog):
         self._load_minutes()
         self._load_audio_recordings()
         self._load_screen_recordings()
+        self._load_screenshots()
 
     def _save(self, quiet=False):
         """Write the window to disk; True when the caller may proceed.
@@ -5068,6 +5189,7 @@ class SettingsWindow(QDialog):
         conf["screen_record_include_mic"] = self.screen_record_include_mic.isChecked()
         conf["screen_record_include_system"] = self.screen_record_include_system.isChecked()
         conf["screen_record_cursor"] = self.screen_record_cursor.isChecked()
+        conf["screen_record_countdown"] = self.screen_record_countdown.isChecked()
         conf["screen_record_crop_tab"] = self.screen_record_crop_tab.isChecked()
         conf["screen_record_directory"] = self.screen_rec_dir.text().strip()
         conf["screen_record_shortcut"] = self.screen_record_shortcut.currentText().strip()

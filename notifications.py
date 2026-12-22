@@ -21,6 +21,7 @@ class Notice(QFrame):
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.close)
         self.timeout = 0
+        self._warning = False
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         frame = QFrame()
@@ -52,24 +53,37 @@ class Notice(QFrame):
         self.progress.hide()
         layout.addWidget(self.progress)
         self.buttons = QHBoxLayout()
+        self.buttons.setSpacing(8)
         self.buttons.addStretch()
         layout.addLayout(self.buttons)
 
-    def set_content(self, title, message, actions, timeout, warning, progress):
+    def restyle(self):
+        from theme import _mix
         p = palette()
+        danger_border = _mix(p.border, p.danger, 0.40)
+        font = '"Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI"'
         self.setStyleSheet(f"""
             #notice {{background:{p.surface}; border:1px solid {p.border}; border-radius:14px;}}
-            QLabel {{color:{p.warning if warning else p.violet}; background:transparent;
-                    font:600 14px 'Segoe UI'; border:none;}}
+            QLabel {{color:{p.warning if self._warning else p.violet}; background:transparent;
+                    font:600 14px {font}; border:none;}}
             QTextEdit {{background:transparent; color:{p.text}; border:none;
-                        padding:0; font:15px 'Segoe UI';}}
+                        padding:0; font:15px {font};}}
             QProgressBar {{background:{p.surface_alt}; border:none; border-radius:3px;}}
             QProgressBar::chunk {{background:{p.violet}; border-radius:3px;}}
-            QPushButton {{background:{p.surface_alt}; color:{p.text}; font:600 14px 'Segoe UI';
-                         padding:6px 15px; border:1px solid {p.border}; border-radius:8px;}}
-            QPushButton#dismiss {{background:transparent; padding:0; font-size:19px; border:none;}}
+            QPushButton {{background:{p.surface_alt}; color:{p.text}; font:600 14px {font};
+                         padding:6px 15px; border:1px solid {p.border}; border-radius:8px; min-height:0; min-width:0;}}
+            QPushButton#dismiss {{background:transparent; padding:0; margin:0; font-size:19px;
+                                 border:1px solid transparent; border-radius:7px; min-height:0; min-width:0;}}
             QPushButton:hover, QPushButton#dismiss:hover {{background:{p.hover}; border:1px solid {p.violet};}}
+            QPushButton:pressed, QPushButton#dismiss:pressed {{background:{p.selected}; border:1px solid {p.primary};}}
+            QPushButton#dangerButton {{background:transparent; color:{p.danger}; border:1px solid {danger_border};}}
+            QPushButton#dangerButton:hover, QPushButton#dangerButton:pressed {{
+                background:{p.danger_fill}; border:1px solid {p.danger_fill}; color:#FFFFFF;}}
         """)
+
+    def set_content(self, title, message, actions, timeout, warning, progress):
+        self._warning = bool(warning)
+        self.restyle()
         heading = BRAND.name if title == BRAND.name else f"{BRAND.name}   /   {title}"
         self.setWindowTitle(heading)
         self.title.setText(heading)
@@ -81,8 +95,12 @@ class Notice(QFrame):
             button = self.buttons.takeAt(1).widget()
             button.hide()
             button.deleteLater()
-        for label, callback in actions:
+        for action in actions:
+            label, callback = action[0], action[1]
+            role = action[2] if len(action) > 2 else None
             button = QPushButton(label)
+            if role == "danger":
+                button.setObjectName("dangerButton")
             button.clicked.connect(lambda _, fn=callback: self._act(fn))
             self.buttons.addWidget(button)
             button.setFixedHeight(34)
@@ -205,6 +223,10 @@ class NotificationTray(QSystemTrayIcon):
             card.show()
             if card.timeout and not card.timer.isActive() and not card.underMouse():
                 card.timer.start(card.timeout)
+
+    def restyle(self):
+        for card in list(self.cards):
+            card.restyle()
 
     def hide_for_capture(self):
         self.capturing = True

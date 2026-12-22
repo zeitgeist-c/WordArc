@@ -13,8 +13,8 @@ import tempfile
 import threading
 import time
 
-from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter
+from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton,
                              QWidget)
 
@@ -698,11 +698,187 @@ class ScreenRecorder(QObject):
             shutil.rmtree(wd, ignore_errors=True)
 
 
+def _hud_icon(kind: str, color: str, size: int = 14) -> QIcon:
+    """Draw crisp vector icons for the floating recording controls."""
+    dpr = 2.0
+    px = int(round(size * dpr))
+    pixmap = QPixmap(px, px)
+    pixmap.setDevicePixelRatio(dpr)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color))
+    s = float(size)
+    if kind == "pause":
+        bar_w = s * 0.24
+        bar_h = s * 0.72
+        y = (s - bar_h) / 2.0
+        gap = s * 0.20
+        left = (s - (2 * bar_w + gap)) / 2.0
+        painter.drawRoundedRect(QRectF(left, y, bar_w, bar_h), 1.2, 1.2)
+        painter.drawRoundedRect(QRectF(left + bar_w + gap, y, bar_w, bar_h), 1.2, 1.2)
+    elif kind == "resume":
+        # Optical center offset slightly right so the triangle feels balanced.
+        tri = QPolygonF([
+            QPointF(s * 0.26, s * 0.16),
+            QPointF(s * 0.84, s * 0.50),
+            QPointF(s * 0.26, s * 0.84),
+        ])
+        painter.drawPolygon(tri)
+    elif kind == "stop":
+        side = s * 0.62
+        off = (s - side) / 2.0
+        painter.drawRoundedRect(QRectF(off, off, side, side), 2.0, 2.0)
+    elif kind == "cancel":
+        pen = QColor(color)
+        from PyQt6.QtGui import QPen
+        p = QPen(pen, 1.8)
+        p.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(p)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        m = s * 0.26
+        painter.drawLine(QPointF(m, m), QPointF(s - m, s - m))
+        painter.drawLine(QPointF(s - m, m), QPointF(m, s - m))
+    painter.end()
+    return QIcon(pixmap)
+
+
+class _HudLevelBar(QWidget):
+    """Thin live audio level indicator for the floating audio recording HUD."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._level = 0.0
+        self.setFixedSize(36, 6)
+
+    def set_level(self, value: float) -> None:
+        clamped = max(0.0, min(1.0, float(value)))
+        self._level = max(clamped, self._level * 0.7)
+        self.update()
+
+    def reset(self) -> None:
+        self._level = 0.0
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        pal = theme.palette()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(0, 0, self.width(), self.height())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(pal.border))
+        painter.drawRoundedRect(rect, 3, 3)
+        if self._level > 0.02:
+            fill_w = max(4.0, rect.width() * min(1.0, self._level ** 0.55))
+            painter.setBrush(QColor(pal.violet))
+            painter.drawRoundedRect(QRectF(0, 0, fill_w, rect.height()), 3, 3)
+        painter.end()
+
+
+class ScreenRecordCountdown(QWidget):
+    """Optional 3-2-1 countdown overlay shown before screen recording begins."""
+
+    finished = pyqtSignal()
+    cancelled = pyqtSignal()
+
+    def __init__(self, seconds: int = 3, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setFixedSize(136, 136)
+        self._remaining = max(1, int(seconds))
+        self._active = True
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self._tick)
+
+    def start(self) -> None:
+        from PyQt6.QtGui import QCursor, QGuiApplication
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            self.move(
+                area.center().x() - self.width() // 2,
+                area.center().y() - self.height() // 2,
+            )
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._exclude_from_capture()
+        self._timer.start()
+
+    def cancel(self) -> None:
+        if not self._active:
+            return
+        self._active = False
+        self._timer.stop()
+        self.hide()
+        self.cancelled.emit()
+        self.close()
+
+    def _tick(self) -> None:
+        if not self._active:
+            return
+        self._remaining -= 1
+        if self._remaining <= 0:
+            self._active = False
+            self._timer.stop()
+            self.hide()
+            self.finished.emit()
+            self.close()
+        else:
+            self.update()
+
+    def _exclude_from_capture(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            ctypes.windll.user32.SetWindowDisplayAffinity(int(self.winId()), _WDA_EXCLUDEFROMCAPTURE)
+        except Exception:
+            pass
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.cancel()
+        else:
+            super().keyPressEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        self.cancel()
+        event.accept()
+
+    def paintEvent(self, _event) -> None:
+        pal = theme.palette()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(4, 4, self.width() - 8, self.height() - 8)
+        bg = QColor(pal.surface)
+        bg.setAlpha(240)
+        painter.setBrush(bg)
+        painter.setPen(QColor(pal.violet))
+        painter.drawEllipse(rect)
+        font = painter.font()
+        font.setPointSize(42)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor(pal.text))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(self._remaining))
+        painter.end()
+
+
 class ScreenRecordHud(QWidget):
     """Shared audio/video controls, excluded from OS screen capture."""
 
     pause_requested = pyqtSignal()
     stop_requested = pyqtSignal()
+    cancel_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -730,35 +906,51 @@ class ScreenRecordHud(QWidget):
 
         self._dot = QLabel("●")
         self._mode_label = QLabel(t("Screen recording"))
+        self._level_bar = _HudLevelBar(self._pill)
+        self._level_bar.hide()
         self._timer_label = QLabel("00:00")
         self._pause_btn = QPushButton()
         self._pause_btn.setObjectName("recordPause")
         self._pause_btn.clicked.connect(self.pause_requested.emit)
-        self._stop_btn = QPushButton("■")
-        for button in (self._pause_btn, self._stop_btn):
-            button.setFixedSize(26, 26)
+        self._stop_btn = QPushButton()
+        self._stop_btn.setObjectName("recordStop")
+        self._cancel_btn = QPushButton()
+        self._cancel_btn.setObjectName("recordCancel")
+        for button in (self._pause_btn, self._stop_btn, self._cancel_btn):
+            button.setFixedSize(28, 28)
+            button.setIconSize(QSize(14, 14))
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._stop_btn.clicked.connect(self.stop_requested.emit)
+        self._cancel_btn.clicked.connect(self.cancel_requested.emit)
 
         row.addWidget(self._dot)
         row.addWidget(self._mode_label)
+        row.addWidget(self._level_bar)
         row.addWidget(self._timer_label)
         row.addWidget(self._pause_btn)
         row.addWidget(self._stop_btn)
+        row.addWidget(self._cancel_btn)
         layout.addWidget(self._pill)
         self._apply_theme()
 
     def _apply_theme(self) -> None:
-        pal = theme.DARK
+        pal = theme.palette()
         self._pill.setStyleSheet(
-            f"QFrame#screenHudPill {{ background: {pal.surface}; border: 1px solid {pal.border}; border-radius: 19px; }}"
-            f"QLabel {{ background: transparent; color: {pal.text}; font-size: 14px; font-weight: 600; }}"
-            f"QPushButton {{ background: transparent; color: {pal.text}; border: none; border-radius: 12px; font-size: 16px; font-weight: 600; }}"
-            f"QPushButton#recordPause {{ color: {pal.violet}; }}"
-            f"QPushButton:hover {{ background: {pal.hover}; }}"
+            f"QFrame#screenHudPill {{ background: {pal.surface}; border: 1px solid {pal.border}; border-radius: 20px; }}"
+            f"QFrame#screenHudPill QLabel {{ background: transparent; color: {pal.text}; font-size: 14px; font-weight: 600; border: none; }}"
+            f"QFrame#screenHudPill QPushButton {{ background: {pal.surface_alt}; color: {pal.text}; border: 1px solid {pal.border}; "
+            f"border-radius: 14px; padding: 0; margin: 0; min-width: 0; min-height: 0; }}"
+            f"QFrame#screenHudPill QPushButton:hover {{ background: {pal.hover}; border-color: {pal.violet}; }}"
+            f"QFrame#screenHudPill QPushButton:pressed {{ background: {pal.selected}; border-color: {pal.primary}; }}"
+            f"QFrame#screenHudPill QPushButton#recordStop:hover {{ background: {pal.hover}; border-color: {pal.danger}; }}"
+            f"QFrame#screenHudPill QPushButton#recordStop:pressed {{ background: {pal.danger_fill}; border-color: {pal.danger_fill}; }}"
         )
-        self._dot.setStyleSheet(f"color: {pal.warning if self._paused else pal.danger}; font-size: 13px;")
+        self._dot.setStyleSheet(f"color: {pal.warning if self._paused else pal.danger}; font-size: 13px; border: none; background: transparent;")
+        self._pause_btn.setIcon(_hud_icon("resume" if self._paused else "pause", pal.violet))
+        self._stop_btn.setIcon(_hud_icon("stop", pal.danger))
+        self._cancel_btn.setIcon(_hud_icon("cancel", pal.muted))
+        self._level_bar.update()
 
     def _exclude_from_capture(self) -> None:
         if sys.platform != "win32":
@@ -802,18 +994,26 @@ class ScreenRecordHud(QWidget):
                 rect.moveTop(edge.bottom() + 1 + GAP if top else edge.top() - GAP - self.height())
         self.move(rect.topLeft())
 
-    def show_recording(self, mode_label: str = "") -> None:
+    def show_recording(self, mode_label: str = "", *, show_level: bool = False) -> None:
         self._detached = False
         self.set_paused(False)
         self._mode_label.setText(mode_label or t("Screen recording"))
+        self._level_bar.reset()
+        self._level_bar.setVisible(bool(show_level))
         self._timer_label.setText("00:00")
         self._stop_btn.setToolTip(t("Stop"))
         self._stop_btn.setAccessibleName(t("Stop"))
+        self._cancel_btn.setToolTip(t("Cancel"))
+        self._cancel_btn.setAccessibleName(t("Cancel"))
         self.adjustSize()
         from PyQt6.QtGui import QCursor, QGuiApplication
         self._place(QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen())
         self.show()
         self._exclude_from_capture()
+
+    def set_level(self, level: float) -> None:
+        if self._level_bar.isVisible():
+            self._level_bar.set_level(0.0 if self._paused else level)
 
     def set_seconds(self, seconds: float) -> None:
         mins, secs = divmod(max(0, int(seconds)), 60)
@@ -826,7 +1026,7 @@ class ScreenRecordHud(QWidget):
     def set_paused(self, paused: bool) -> None:
         self._paused = bool(paused)
         label = t("Resume") if self._paused else t("Pause")
-        self._pause_btn.setText("▶" if self._paused else "Ⅱ")
+        self._pause_btn.setText("")
         self._pause_btn.setToolTip(label)
         self._pause_btn.setAccessibleName(label)
         self._apply_theme()

@@ -1085,6 +1085,8 @@ class ScreenshotController(QWidget):
     record_region_requested = pyqtSignal(object)
     # Path of an instant all-screens capture, written without a dialog.
     all_screens_saved = pyqtSignal(str)
+    # Path of a screenshot saved from the editor Save action.
+    screenshot_saved = pyqtSignal(str)
     # Fired on the GUI thread the moment a screenshot translation leaves for
     # the network, so the owner can say "waiting" (tray balloon). The overlay
     # is already gone by then, so nothing on screen says what is happening.
@@ -1385,6 +1387,29 @@ class ScreenshotController(QWidget):
         self._restore_helpers()
         self.record_region_requested.emit(rect)
 
+    def ocr_file(self, path):
+        """Run local OCR on a saved screenshot file."""
+        import media_tools
+        image = media_tools.load_image_file(path)
+        if image.isNull():
+            self.failed.emit(t("Could not open the image file."))
+            return
+        language = ""
+        try:
+            language = str(self.conf.get("ui_language", ""))
+        except Exception:
+            pass
+        self._enqueue_ocr(("read", image, language))
+
+    def translate_file(self, path):
+        """OCR and translate a saved screenshot file."""
+        import media_tools
+        image = media_tools.load_image_file(path)
+        if image.isNull():
+            self.failed.emit(t("Could not open the image file."))
+            return
+        self._enqueue_ocr(("translate", image, ""))
+
     def _enqueue_ocr(self, request):
         """Run an OCR request now, or queue it behind the busy worker.
 
@@ -1502,10 +1527,11 @@ class ScreenshotController(QWidget):
             return
         if result is None:
             return
-        directory, image_format, _name = result
+        directory, image_format, name = result
         self._close_overlay()
         self._restore_owner()
         self._queue_save_preferences(directory, image_format)
+        self.screenshot_saved.emit(str(Path(directory) / name))
 
     def _cancel_overlay(self):
         self._close_overlay()

@@ -150,10 +150,166 @@ def test_recording_actions_keep_per_stream_path(controller, tmp_path):
     assert not controller.tray.cards
     controller._on_screen_rec_stopped(paths, 12)
     first, second = controller.tray.cards
+    assert button(first, "Delete").objectName() == "dangerButton"
+    assert [b.text() for b in first.findChildren(QPushButton) if b.objectName() != "dismiss"] == [
+        t("Open the folder"), t("Open content"), t("Delete"),
+    ]
     with mock.patch("PyQt6.QtGui.QDesktopServices.openUrl", return_value=True) as op:
-        button(first, "Open video").click()
+        button(first, "Open content").click()
         button(second, "Open the folder").click()
         assert [Path(call.args[0].toLocalFile()) for call in op.call_args_list] == [paths[0], tmp_path]
+    controller._on_screen_rec_stopped([paths[0]], 12)
+    card, = controller.tray.cards
+    button(card, "Delete").click()
+    assert not paths[0].exists()
+    assert paths[1].exists()
+
+
+def _assert_standard_saved_card(card):
+    action_buttons = [b for b in card.findChildren(QPushButton) if b.objectName() != "dismiss"]
+    assert [b.text() for b in action_buttons] == [
+        t("Open the folder"), t("Open content"), t("Delete"),
+    ]
+    assert action_buttons[2].objectName() == "dangerButton"
+    return action_buttons
+
+
+def test_audio_rec_stopped_uses_standard_saved_card(controller, tmp_path):
+    controller.audio_hud = mock.Mock()
+    window = mock.Mock()
+    controller.settings_window = window
+    audio_file = tmp_path / "ses.wav"
+    audio_file.write_bytes(b"RIFF")
+    controller._on_audio_rec_stopped(str(audio_file), 5.0)
+    card, = controller.tray.cards
+    _assert_standard_saved_card(card)
+    with mock.patch("PyQt6.QtGui.QDesktopServices.openUrl", return_value=True) as op:
+        button(card, "Open content").click()
+        assert Path(op.call_args.args[0].toLocalFile()) == audio_file
+    controller._on_audio_rec_stopped(str(audio_file), 5.0)
+    button(controller.tray.cards[0], "Delete").click()
+    assert not audio_file.exists()
+    window._load_audio_recordings.assert_called_once()
+
+
+def test_screenshot_and_speak_saved_cards_are_standardized(controller, tmp_path):
+    shot_all = tmp_path / "all.png"
+    shot_one = tmp_path / "one.png"
+    spoken = tmp_path / "read.wav"
+    for f in (shot_all, shot_one, spoken):
+        f.write_bytes(b"data")
+
+    controller._on_all_screens_saved(str(shot_all))
+    card, = controller.tray.cards
+    _assert_standard_saved_card(card)
+    with mock.patch("PyQt6.QtGui.QDesktopServices.openUrl", return_value=True) as op:
+        button(card, "Open the folder").click()
+        assert Path(op.call_args.args[0].toLocalFile()) == tmp_path
+
+    controller._on_screenshot_saved(str(shot_one))
+    card, = controller.tray.cards
+    _assert_standard_saved_card(card)
+    button(card, "Delete").click()
+    assert not shot_one.exists()
+
+    controller._on_speak_finished("", 1.0)
+    assert not controller.tray.cards
+    controller._on_speak_finished(str(spoken), 2.5)
+    card, = controller.tray.cards
+    _assert_standard_saved_card(card)
+    with mock.patch("PyQt6.QtGui.QDesktopServices.openUrl", return_value=True) as op:
+        button(card, "Open content").click()
+        assert Path(op.call_args.args[0].toLocalFile()) == spoken
+
+
+def test_meeting_finished_uses_standard_saved_card(controller, tmp_path):
+    import operation
+    doc = tmp_path / "meeting.md"
+    doc.write_text("# Meeting", encoding="utf-8")
+    wav = tmp_path / "meeting.wav"
+    wav.write_bytes(b"RIFF")
+    controller.meeting_operation = operation.OperationController()
+    controller.meeting_base = "m1"
+    controller._set_meeting_state = mock.Mock()
+    controller.overlay = mock.Mock()
+    window = mock.Mock()
+    controller.settings_window = window
+    with mock.patch("wordarc.cfg.meeting_paths", return_value=(str(doc), str(wav))), \
+         mock.patch("wordarc.cfg.delete_meetings") as delete_meetings:
+        controller._on_meeting_finished("m1", "Weekly Sync")
+        card, = controller.tray.cards
+        _assert_standard_saved_card(card)
+        with mock.patch("PyQt6.QtGui.QDesktopServices.openUrl", return_value=True) as op:
+            button(card, "Open content").click()
+            assert Path(op.call_args.args[0].toLocalFile()) == doc
+        controller._on_meeting_finished("m1", "Weekly Sync")
+        button(controller.tray.cards[0], "Delete").click()
+        delete_meetings.assert_called_once_with(["m1"])
+        window._load_meetings.assert_called_once()
+
+
+def test_meeting_failed_has_clean_title_and_recovery_actions(controller, tmp_path):
+    import operation
+    doc = tmp_path / "meeting.md"
+    wav = tmp_path / "meeting.wav"
+    wav.write_bytes(b"RIFF")
+    controller.meeting_operation = operation.OperationController()
+    controller.meeting_base = "m2"
+    controller._set_meeting_state = mock.Mock()
+    controller.overlay = mock.Mock()
+    controller.settings_window = None
+    with mock.patch("wordarc.cfg.meeting_paths", return_value=(str(doc), str(wav))), \
+         mock.patch("PyQt6.QtGui.QDesktopServices.openUrl", return_value=True) as op:
+        controller._on_meeting_failed("m2", "API timeout")
+        card, = controller.tray.cards
+        assert card.title.text().count("WordArc") == 1
+        assert t("Meeting") in card.title.text()
+        assert card._warning is True
+        action_buttons = [b for b in card.findChildren(QPushButton) if b.objectName() != "dismiss"]
+        assert [b.text() for b in action_buttons] == [t("Open the folder"), t("Open content")]
+        button(card, "Open content").click()
+        assert Path(op.call_args.args[0].toLocalFile()) == wav
+        controller._on_meeting_failed("m2", "API timeout")
+        button(controller.tray.cards[0], "Open the folder").click()
+        assert Path(op.call_args.args[0].toLocalFile()) == tmp_path
+
+
+def test_tray_restyle_updates_open_notice_card(controller):
+    import theme
+    app = QApplication.instance()
+    prev_mode = theme.ThemeManager.selected_mode
+    try:
+        theme.ThemeManager.apply(theme.ThemeMode.DARK, app)
+        card = controller.tray.notify(t("Audio recording"), "saved")
+        dark_sheet = card.styleSheet()
+        assert theme.DARK.surface in dark_sheet
+        theme.ThemeManager.apply(theme.ThemeMode.LIGHT, app)
+        controller.tray.restyle()
+        light_sheet = card.styleSheet()
+        assert theme.LIGHT.surface in light_sheet
+        assert dark_sheet != light_sheet
+    finally:
+        theme.ThemeManager.apply(prev_mode, app)
+
+
+def test_saved_notifications_include_metadata_and_export_card(controller, tmp_path):
+    controller.audio_hud = mock.Mock()
+    controller.screen_hud = mock.Mock()
+    audio_file = tmp_path / "voice.wav"
+    audio_file.write_bytes(b"a" * 4096)
+    controller._on_audio_rec_stopped(str(audio_file), 84.0)
+    card, = controller.tray.cards
+    assert "01:24" in card.body.toPlainText()
+    assert "4 KB" in card.body.toPlainText()
+    card.close()
+
+    gif_file = tmp_path / "clip.gif"
+    gif_file.write_bytes(b"GIF89a" * 512)
+    controller._on_video_export_finished(str(gif_file), "gif")
+    card, = controller.tray.cards
+    _assert_standard_saved_card(card)
+    assert "clip.gif" in card.body.toPlainText()
+    assert "3 KB" in card.body.toPlainText()
 
 
 def test_notifications_stay_on_tray_screen_corner(controller):

@@ -134,9 +134,10 @@ Capture screen video with optional system audio and microphone mixing.
 
 - **Capture mode** — `Single screen`, `Dual screen` (`Side by side`, `Separate files`, or `Picture in picture`), `Window`, `Browser tab` (with optional `Crop browser toolbar (page only)`), or `Custom area`.
 - **Recording** — `Start recording`, `Pause` / `Resume`, `Cancel`, `Include system audio`, `Include microphone`, and `Frame rate` (`24`, `30`, or `60 FPS`).
-- Audio and screen recording share the dictation indicator corner (bottom left by default). Drag either timer during recording, or change **Indicator corner** for future recordings. Both bars provide pause/resume and stop controls and request exclusion from screen capture.
-- When the recording is saved, choose **Open video** or **Open the folder** in the bottom-right notification. Separate streams get individual actions.
-- `Screen recording settings` opens the drawer for container format (`MP4`, `MKV`, `WEBM`), cursor visibility, save folder, and optional global shortcut.
+- Audio and screen recording share the dictation indicator corner (bottom left by default). Drag either timer during recording, or change **Indicator corner** for future recordings. Both bars provide pause/resume, stop, and cancel controls, request exclusion from screen capture, and the audio bar includes a live level meter.
+- Saved-file notifications (audio, screen recording, screenshots, read aloud, and written-up meetings) share a unified card with duration/dimensions/size metadata and three standard actions: **Open the folder**, **Open content**, and **Delete** (moves files to the Windows Recycle Bin). Separate video streams get individual cards.
+- `Recordings` — list of saved captures with `Open`, `Transcribe` (sends the video straight to the Audio file tab), `Export GIF`, `Compress MP4`, `Open the folder`, `Delete selected`, and `Reload`.
+- `Screen recording settings` opens the drawer for container format (`MP4`, `MKV`, `WEBM`), cursor visibility, optional 3-second countdown before recording, save folder, and optional global shortcut.
 
 ### 7. Screenshot
 
@@ -149,6 +150,7 @@ Capture and reuse what is on screen.
 - `Convert to audio and read` — OCR the capture and speak the text.
 - `Capture this screen`, `Capture active window`, and **Specific screen or window** (`Target type`: `Open window` or `Screen`, `Reload`, `Capture selected`).
 - **Save all screens shortcut** (`Alt+Pause` by default) combines all displays into one image, saves it to the screenshot folder, and copies it to the clipboard. The tray menu also offers `Save all screens instantly`.
+- `Screenshots` — list of recent captures with `Open`, `Copy`, `Read text (OCR)`, `Translate`, `Open the folder`, `Delete selected`, and `Reload`.
 - `Screenshot settings` opens the drawer for **Save folder** and **Image format** (`PNG`, `JPEG`, `JPEG XL (.jxl)`).
 
 OCR runs locally. For translation, WordArc sends the recognized text to Gemini and keeps the image on your computer. Read-aloud uses local OCR.

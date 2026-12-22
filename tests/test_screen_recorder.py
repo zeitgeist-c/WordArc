@@ -312,6 +312,80 @@ class TestScreenRecorder(unittest.TestCase):
         hud.set_paused(True)
         self.assertTrue(hud._paused)
 
+    def test_hud_buttons_render_visible_icons_under_app_theme(self):
+        import theme
+        from PyQt6.QtGui import QColor
+        from PyQt6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        assert app is not None
+        prev_mode = theme.ThemeManager.selected_mode
+        try:
+            for mode in (theme.ThemeMode.DARK, theme.ThemeMode.LIGHT):
+                theme.ThemeManager.apply(mode, app)
+                hud = screen_recorder.ScreenRecordHud()
+                hud._apply_theme()
+                hud.show_recording("Sound")
+                app.processEvents()
+                bg = QColor(theme.palette(mode).surface_alt)
+                for paused in (False, True):
+                    hud.set_paused(paused)
+                    app.processEvents()
+                    for btn in (hud._pause_btn, hud._stop_btn, hud._cancel_btn):
+                        self.assertFalse(btn.icon().isNull())
+                        img = btn.grab().toImage()
+                        distinct = 0
+                        for x in range(img.width()):
+                            for y in range(img.height()):
+                                c = img.pixelColor(x, y)
+                                if (abs(c.red() - bg.red())
+                                        + abs(c.green() - bg.green())
+                                        + abs(c.blue() - bg.blue())) > 40:
+                                    distinct += 1
+                        self.assertGreater(distinct, 10, f"button {btn.objectName()} icon clipped in {mode} paused={paused}")
+                hud.close()
+                hud.deleteLater()
+                app.processEvents()
+        finally:
+            theme.ThemeManager.apply(prev_mode, app)
+
+    def test_hud_cancel_level_bar_and_countdown(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+
+        hud = screen_recorder.ScreenRecordHud()
+        self.addCleanup(hud.close)
+        hud.show_recording("Sound", show_level=True)
+        self.assertFalse(hud._level_bar.isHidden())
+        hud.set_level(0.75)
+        self.assertGreater(hud._level_bar._level, 0.5)
+        hud.set_paused(True)
+        hud.set_level(0.9)
+        self.assertLess(hud._level_bar._level, 0.7)
+
+        events = []
+        hud.cancel_requested.connect(lambda: events.append("cancel"))
+        hud._cancel_btn.click()
+        self.assertEqual(events, ["cancel"])
+
+        hud.show_recording("Video", show_level=False)
+        self.assertTrue(hud._level_bar.isHidden())
+
+        done = []
+        cd = screen_recorder.ScreenRecordCountdown(2)
+        cd.finished.connect(lambda: done.append("finished"))
+        cd.cancelled.connect(lambda: done.append("cancelled"))
+        cd._tick()
+        self.assertEqual(cd._remaining, 1)
+        cd._tick()
+        self.assertEqual(done, ["finished"])
+
+        cancelled = []
+        cd2 = screen_recorder.ScreenRecordCountdown(3)
+        cd2.cancelled.connect(lambda: cancelled.append("cancelled"))
+        QTest.keyClick(cd2, Qt.Key.Key_Escape)
+        self.assertEqual(cancelled, ["cancelled"])
+
 
 if __name__ == "__main__":
     unittest.main()
