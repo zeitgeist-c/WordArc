@@ -778,7 +778,8 @@ def engine(name, where=None, device_preference=None):
 
 
 def transcribe(name, wav_path, language="", prompt="", should_stop=None,
-               with_segments=False, where=None, device_preference=None):
+               with_segments=False, where=None, device_preference=None,
+               on_progress=None):
     """The transcript of one WAV file.
 
     Same arguments as the cloud call, so a caller that already speaks to a
@@ -842,17 +843,31 @@ def transcribe(name, wav_path, language="", prompt="", should_stop=None,
     def decode(instance):
         # A generator, not a list: only the first window is decoded at this
         # point, and the rest happens as it is walked.
-        segments, _info = instance.transcribe(audio, language=language, **options)
+        segments, info = instance.transcribe(audio, language=language, **options)
+        total_dur = float(getattr(info, "duration", 0.0) or 0.0)
+        if total_dur <= 0.0:
+            total_dur = len(audio) / float(RATE)
+        last_report = 0.0
+        def _report(pos):
+            nonlocal last_report
+            if on_progress is None or total_dur <= 0:
+                return
+            now = time.monotonic()
+            if now - last_report >= 0.25 or pos >= total_dur:
+                last_report = now
+                on_progress(min(total_dur, max(0.0, float(pos))), total_dur)
         if with_segments:
             out = []
             for seg in segments:
                 _check_cancelled(should_stop)
                 out.append((seg.start, seg.end, seg.text.strip()))
+                _report(seg.end)
             return out
         out = []
         for seg in segments:
             _check_cancelled(should_stop)
             out.append(seg.text.strip())
+            _report(seg.end)
         return " ".join(out).strip()
 
     try:
@@ -906,7 +921,7 @@ def _read_wav(path):
 # --- the bridge the app calls ---------------------------------------------
 
 def transcribe_for(conf, wav_path, language="", prompt="", should_stop=None,
-                   with_segments=False, client=None):
+                   with_segments=False, client=None, on_progress=None):
     """Transcribe with whichever engine the settings ask for.
 
     The cloud and the local engine answer the same question, so every caller
@@ -938,7 +953,8 @@ def transcribe_for(conf, wav_path, language="", prompt="", should_stop=None,
                 and getattr(conf, '_cuda_failure_device', device_preference) == device_preference):
             raise previous
         return transcribe(name, wav_path, language, prompt, should_stop,
-                          with_segments, device_preference=device_preference)
+                          with_segments, device_preference=device_preference,
+                          on_progress=on_progress)
     except Cancelled:
         raise
     except CudaUnavailable as exc:
@@ -948,7 +964,8 @@ def transcribe_for(conf, wav_path, language="", prompt="", should_stop=None,
         if recovery is not None and recovery(str(exc), should_stop):
             _check_cancelled(should_stop)
             return transcribe(name, wav_path, language, prompt, should_stop,
-                              with_segments, device_preference=DEVICE_CPU)
+                              with_segments, device_preference=DEVICE_CPU,
+                              on_progress=on_progress)
         raise
     except LocalSpeechError as exc:
         _log.warning("local engine could not answer (%s); not sending the "

@@ -20,6 +20,7 @@ import re
 import subprocess
 import tempfile
 import threading
+import time
 import unicodedata
 import wave
 from itertools import count
@@ -29,6 +30,7 @@ import numpy as np
 
 import config as cfg
 import ffmpeg_path
+import job_progress
 from i18n import t
 
 try:
@@ -309,7 +311,8 @@ class Engine:
     def ready(self):
         return self._sessions is not None
 
-    def synthesize(self, text, speed=1.0, seed=SEED, stop=None, progress=None):
+    def synthesize(self, text, speed=1.0, seed=SEED, stop=None, progress=None,
+                   part_progress=None):
         """Float32 mono audio at 48 kHz for the whole text."""
         self.load(progress)
         pieces = chunk(self._frontend(text), speed)
@@ -317,14 +320,19 @@ class Engine:
             raise ValueError(t("There is no readable text."))
         stoi = {ch: i for i, ch in enumerate(self._meta["vocab"])}
         out = []
+        total = len(pieces)
         for index, (piece_text, pause) in enumerate(pieces):
             if stop is not None and stop.is_set():
                 raise InterruptedError(t("Reading stopped."))
             if progress:
                 progress(t("Reading part {done} of {total}…",
-                           done=index + 1, total=len(pieces)))
+                           done=index + 1, total=total))
+            if part_progress:
+                part_progress(index, total)
             out.append(self._piece(piece_text, stoi, speed,
                                    (seed * 1_000_003 + index) % 2 ** 63))
+            if part_progress:
+                part_progress(index + 1, total)
             if pause > 0:
                 out.append(np.zeros(int(pause * SAMPLE_RATE),
                                     dtype=np.float32))
@@ -503,6 +511,7 @@ try:
 
     class TtsWorker(QObject):
         progress = pyqtSignal(str)
+        detailed_progress = pyqtSignal(object)
         finished = pyqtSignal(str, float)  # saved path ("" when only played), seconds
         failed = pyqtSignal(str)
 
@@ -513,6 +522,28 @@ try:
             self._stop = threading.Event()
             self.last_audio = None
             self.last_seconds = 0.0
+            self._started_at = 0.0
+            self._current_stage = ""
+            self._last_percent = None
+            self._batch_file = (0, 0, "")
+
+        def _emit_detail(self, stage, percent=None, done_items=0, total_items=0,
+                         eta_seconds=None, detail="", active=True, failed=False):
+            elapsed = max(0.0, time.monotonic() - self._started_at) if self._started_at else None
+            self.detailed_progress.emit(job_progress.JobProgress(
+                job_id="speak",
+                title=t("Speak"),
+                stage=stage,
+                percent=percent,
+                eta_seconds=eta_seconds,
+                elapsed_seconds=elapsed,
+                done_items=done_items,
+                total_items=total_items,
+                cancellable=active,
+                detail=detail,
+                active=active,
+                failed=failed,
+            ))
 
         @property
         def busy(self):
@@ -536,6 +567,10 @@ try:
             if self.busy:
                 return
             self._stop.clear()
+            self._started_at = time.monotonic()
+            self._current_stage = ""
+            self._last_percent = None
+            self._batch_file = (0, 0, "")
             self._thread = threading.Thread(target=self._guarded,
                                             args=(target,) + args,
                                             daemon=True)
@@ -545,25 +580,63 @@ try:
             try:
                 target(*args)
             except InterruptedError as exc:
+                self._emit_detail(str(exc), active=False)
                 self.failed.emit(str(exc))
             except Exception as exc:  # noqa: BLE001 - surfaced to the UI
                 _log.exception("tts failed")
+                self._emit_detail(str(exc), active=False, failed=True)
                 self.failed.emit(str(exc))
 
         def _emit_progress(self, message):
+            self._current_stage = message
             self.progress.emit(message)
+            self._emit_detail(
+                message, percent=self._last_percent, detail=self._batch_file[2])
+
+        def _emit_parts(self, done, total):
+            file_idx, file_total, file_name = self._batch_file
+            stage = self._current_stage or t("Reading part {done} of {total}…",
+                                             done=min(total, done + 1), total=total)
+            if file_total > 0:
+                fraction = ((file_idx - 1) + (done / max(1, total))) / file_total
+            else:
+                fraction = done / max(1, total)
+            elapsed = max(0.0, time.monotonic() - self._started_at) if self._started_at else 0.0
+            eta = job_progress.eta_from_fraction(elapsed, fraction)
+            pct = min(100.0, fraction * 100.0)
+            self._last_percent = pct
+            self._emit_detail(
+                stage, percent=pct,
+                done_items=done, total_items=total,
+                eta_seconds=eta, detail=file_name,
+            )
+
+        def _synthesize(self, text, speed):
+            try:
+                return self.engine.synthesize(
+                    text, speed, stop=self._stop,
+                    progress=self._emit_progress,
+                    part_progress=self._emit_parts,
+                )
+            except TypeError:
+                return self.engine.synthesize(
+                    text, speed, stop=self._stop,
+                    progress=self._emit_progress,
+                )
 
         def _speak(self, text, speed, _path):
-            audio = self.engine.synthesize(text, speed, stop=self._stop,
-                                           progress=self._emit_progress)
+            audio = self._synthesize(text, speed)
             self.last_audio = audio
             self.last_seconds = len(audio) / SAMPLE_RATE
             if not _PLAY_LOCK.acquire(blocking=False):
                 raise InterruptedError(t("Already reading…"))
             try:
+                self._emit_detail(t("Reading…"), percent=100.0)
                 _play_pcm(audio, self._stop)
             finally:
                 _PLAY_LOCK.release()
+            self._emit_detail(t("Reading finished: {name}", name=f"{self.last_seconds:.0f} sn"),
+                              percent=100.0, active=False)
             self.finished.emit("", self.last_seconds)
 
         def play_last(self):
@@ -587,13 +660,14 @@ try:
             self.finished.emit("", self.last_seconds)
 
         def _save(self, text, speed, path, fmt):
-            audio = self.engine.synthesize(text, speed, stop=self._stop,
-                                           progress=self._emit_progress)
+            audio = self._synthesize(text, speed)
             if self._stop.is_set():
                 raise InterruptedError(t("Reading stopped."))
             self.last_audio = audio
             self.last_seconds = len(audio) / SAMPLE_RATE
             save_compressed(audio, path, fmt)
+            self._emit_detail(t("Saved: {path}", path=Path(path).name),
+                              percent=100.0, active=False)
             self.finished.emit(str(path), self.last_seconds)
 
         def _convert_files(self, paths, out_dir, fmt, speed):
@@ -604,6 +678,7 @@ try:
                 if self._stop.is_set():
                     raise InterruptedError(t("Reading stopped."))
                 path = Path(raw)
+                self._batch_file = (index + 1, total, path.name)
                 self._emit_progress(
                     t("Reading file {done} of {total}: {name}",
                       done=index + 1, total=total, name=path.name))
@@ -612,9 +687,7 @@ try:
                 except (OSError, ValueError) as exc:
                     self.failed.emit(f"{path.name}: {exc}")
                     continue
-                audio = self.engine.synthesize(
-                    text, speed, stop=self._stop,
-                    progress=self._emit_progress)
+                audio = self._synthesize(text, speed)
                 if self._stop.is_set():
                     raise InterruptedError(t("Reading stopped."))
                 target = _reserve_audio_path(out_dir, path.stem, fmt)
@@ -624,6 +697,9 @@ try:
                     target.unlink(missing_ok=True)
                     raise
                 self.finished.emit(str(target), len(audio) / SAMPLE_RATE)
+            self._emit_detail(t("Reading finished: {name}", name=f"{total}/{total}"),
+                              percent=100.0, done_items=total, total_items=total,
+                              active=False)
 
 except ModuleNotFoundError:  # pragma: no cover - Qt unavailable in some tests
     pass

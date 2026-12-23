@@ -29,6 +29,7 @@ from PyQt6.QtCore import QObject, pyqtSignal
 import api
 import config as cfg
 import filetranscribe
+import job_progress
 import livespeech
 import localspeech
 import vad
@@ -170,6 +171,7 @@ class MeetingPipeline(QObject):
     """Transcribe, clean up and summarise a recorded meeting."""
 
     progress = pyqtSignal(str, str)     # base, message
+    detailed_progress = pyqtSignal(str, object)  # base, JobProgress
     finished = pyqtSignal(str, str)     # base, title
     failed = pyqtSignal(str, str)       # base, error
     cancelled = pyqtSignal(str)         # base
@@ -181,6 +183,29 @@ class MeetingPipeline(QObject):
         self._stop = threading.Event()
         self._base = ""
         self._engine_used = ""
+        self._started_at = 0.0
+
+    def _emit_detail(self, stage, percent=None, done_seconds=0.0, total_seconds=0.0,
+                     done_items=0, total_items=0, speed=None, eta_seconds=None,
+                     detail="", active=True, failed=False):
+        elapsed = max(0.0, time.monotonic() - self._started_at) if self._started_at else None
+        self.detailed_progress.emit(self._base, job_progress.JobProgress(
+            job_id="meeting",
+            title=t("Meeting"),
+            stage=stage,
+            percent=percent,
+            done_seconds=done_seconds,
+            total_seconds=total_seconds,
+            speed=speed,
+            eta_seconds=eta_seconds,
+            elapsed_seconds=elapsed,
+            done_items=done_items,
+            total_items=total_items,
+            cancellable=active,
+            detail=detail,
+            active=active,
+            failed=failed,
+        ))
 
     @property
     def busy(self):
@@ -221,6 +246,7 @@ class MeetingPipeline(QObject):
         # below has to know, or a summary that fails throws away a stage the run
         # has already paid for.
         have_transcript = False
+        self._started_at = time.monotonic()
         try:
             # The minutes are always written with the cloud API, so a meeting
             # takes the order even when its transcription runs locally.
@@ -244,6 +270,7 @@ class MeetingPipeline(QObject):
                 except OSError as exc:
                     raise api.ApiError(str(exc))
                 workdir = tempfile.mkdtemp(prefix="wordarc-meeting-")
+                self._emit_detail(t("Converting audio…"), percent=3.0, detail=entry.get("title", ""))
                 transcript = self._transcribe(client, str(wav_path), workdir)
                 # The raw transcript lands on disk before the optional cleanup
                 # runs: if cleanup fails, the retry reuses this instead of
@@ -255,12 +282,14 @@ class MeetingPipeline(QObject):
             if transcript and self.conf["meeting_cleanup"]:
                 self._check()
                 self._say(t("Cleaning up…"))
+                self._emit_detail(t("Cleaning up…"), percent=72.0, detail=entry.get("title", ""))
                 transcript = self._cleanup(client, transcript)
                 self._check()
                 self._write(doc_path, "", transcript, entry)
 
             self._check()
             self._say(t("Writing the minutes…"))
+            self._emit_detail(t("Writing the minutes…"), percent=88.0, detail=entry.get("title", ""))
             minutes = client.cleanup(
                 transcript,
                 self.conf["meeting_model"],
@@ -276,11 +305,13 @@ class MeetingPipeline(QObject):
                                stt_engine=self._engine_used)
             self._discard_audio(wav_path)
             self.conf.record_api_success(client.active_slot, len(keys))
+            self._emit_detail(t("Done: {title}", title=title), percent=100.0, active=False)
             self.finished.emit(base, title)
 
         except (Cancelled, api.Cancelled, localspeech.Cancelled):
             cfg.update_meeting(base, error=t("Stopped."))
             self._say(t("Stopped."))
+            self._emit_detail(t("Stopped."), active=False)
             self.cancelled.emit(base)
         except (api.ApiError, livespeech.LiveError, localspeech.LocalSpeechError,
                 OSError, subprocess.SubprocessError, wave.Error) as exc:
@@ -299,6 +330,7 @@ class MeetingPipeline(QObject):
                 cfg.update_meeting(base, status=keep, error=str(exc))
             else:
                 cfg.update_meeting(base, status="failed", error=str(exc))
+            self._emit_detail(str(exc), active=False, failed=True)
             self.failed.emit(base, str(exc))
         finally:
             if workdir:
@@ -338,11 +370,12 @@ class MeetingPipeline(QObject):
         if engine == "live":
             keys = conf.gemini_keys()
             mode = conf.get("live_transcription_mode", "smart") or "smart"
+            live_model = conf.get("live_stt_model", "") or ""
             segments = []
             for path, speaker in ((mine, "mine"), (theirs, "theirs")):
                 for start, end, body in transcribe_live_wav(
                         path, 0.0, keys, mode=mode,
-                        should_stop=self._check):
+                        should_stop=self._check, model=live_model):
                     segments.append((start, end, body, speaker))
             if not segments:
                 raise api.ApiError(t(
@@ -361,17 +394,45 @@ class MeetingPipeline(QObject):
         segments = []
         stats = {speaker: {"total": len(chunks), "silent": 0, "empty": 0}
                  for speaker, chunks in sides}
+        total_seconds = sum(wav_duration(cp) for _, chs in sides for cp, _ in chs)
+        done_seconds = 0.0
+        transcribe_started = time.monotonic()
         done = 0
         for speaker, chunks in sides:
             side = t("you") if speaker == "mine" else t("the others")
             for chunk_path, offset in chunks:
                 done += 1
                 self._check()
-                self._say(t("Transcribing {side}: {index}/{count}…",
-                            side=side, index=done, count=total))
+                length = wav_duration(chunk_path)
+                msg = t("Transcribing {side}: {index}/{count}…",
+                        side=side, index=done, count=total)
+                self._say(msg)
+                elapsed_tr = max(0.0, time.monotonic() - transcribe_started)
+                speed_now = (done_seconds / elapsed_tr) if (done_seconds > 0 and elapsed_tr >= 0.5) else None
+                eta_now = ((total_seconds - done_seconds) / speed_now) if (speed_now and speed_now > 0 and total_seconds > done_seconds) else None
+                pct_before = 5.0 + 65.0 * (done_seconds / total_seconds if total_seconds > 0 else (done - 1) / max(1, total))
+                self._emit_detail(
+                    msg, percent=min(70.0, pct_before),
+                    done_seconds=done_seconds, total_seconds=total_seconds,
+                    done_items=done - 1, total_items=total,
+                    speed=speed_now, eta_seconds=eta_now,
+                )
                 if self._silent(chunk_path):
                     stats[speaker]["silent"] += 1
+                    done_seconds += length
                     continue
+                def _on_chunk(pos, _dur, _base_sec=done_seconds, _msg=msg, _idx=done):
+                    cur = min(total_seconds, _base_sec + pos) if total_seconds > 0 else pos
+                    el = max(0.0, time.monotonic() - transcribe_started)
+                    spd = (cur / el) if (cur > 0 and el >= 0.5) else None
+                    eta = ((total_seconds - cur) / spd) if (spd and spd > 0 and total_seconds > cur) else None
+                    pct = 5.0 + 65.0 * (cur / total_seconds if total_seconds > 0 else (_idx - 1) / max(1, total))
+                    self._emit_detail(
+                        _msg, percent=min(70.0, pct),
+                        done_seconds=cur, total_seconds=total_seconds,
+                        done_items=_idx - 1, total_items=total,
+                        speed=spd, eta_seconds=eta,
+                    )
                 # A ten-minute chunk of one side is read with the meeting's own
                 # engine. Attribution never depended on the model — the two
                 # channels were split before anything transcribed them — so
@@ -379,13 +440,32 @@ class MeetingPipeline(QObject):
                 # stops leaving the computer. A local failure never falls
                 # through to the cloud: transcribe_for raises instead of
                 # uploading, and the recording stays on disk for a retry.
-                found = localspeech.transcribe_for(
-                    view, chunk_path, language=language, prompt=hint,
-                    should_stop=self._check,
-                    with_segments=True,
-                    client=client,
+                try:
+                    found = localspeech.transcribe_for(
+                        view, chunk_path, language=language, prompt=hint,
+                        should_stop=self._check,
+                        with_segments=True,
+                        client=client,
+                        on_progress=_on_chunk,
+                    )
+                except TypeError:
+                    found = localspeech.transcribe_for(
+                        view, chunk_path, language=language, prompt=hint,
+                        should_stop=self._check,
+                        with_segments=True,
+                        client=client,
+                    )
+                done_seconds += length
+                elapsed_tr = max(0.0, time.monotonic() - transcribe_started)
+                speed_now = (done_seconds / elapsed_tr) if (done_seconds > 0 and elapsed_tr >= 0.25) else None
+                eta_now = ((total_seconds - done_seconds) / speed_now) if (speed_now and speed_now > 0 and total_seconds > done_seconds) else None
+                pct_after = 5.0 + 65.0 * (done_seconds / total_seconds if total_seconds > 0 else done / max(1, total))
+                self._emit_detail(
+                    msg, percent=min(70.0, pct_after),
+                    done_seconds=done_seconds, total_seconds=total_seconds,
+                    done_items=done, total_items=total,
+                    speed=speed_now, eta_seconds=eta_now,
                 )
-                length = wav_duration(chunk_path)
                 heard = 0
                 for start, end, body in found:
                     body = body.strip()
@@ -436,11 +516,20 @@ class MeetingPipeline(QObject):
         prompt = conf.cleanup_prompt(with_timestamps=True, with_speakers=True)
         out = []
         blocks = filetranscribe.split_text(transcript, True)
+        total_blocks = len(blocks)
+        cleanup_started = time.monotonic()
         for index, block in enumerate(blocks, start=1):
             self._check()
-            if len(blocks) > 1:
-                self._say(t("Cleaning up {index}/{count}…",
-                            index=index, count=len(blocks)))
+            msg = t("Cleaning up {index}/{count}…", index=index, count=total_blocks) if total_blocks > 1 else t("Cleaning up…")
+            if total_blocks > 1:
+                self._say(msg)
+            elapsed_cl = max(0.0, time.monotonic() - cleanup_started)
+            eta = job_progress.eta_from_fraction(elapsed_cl, (index - 1) / max(1, total_blocks))
+            self._emit_detail(
+                msg, percent=70.0 + 16.0 * ((index - 1) / max(1, total_blocks)),
+                done_items=index - 1, total_items=total_blocks,
+                eta_seconds=eta,
+            )
             out.append(client.cleanup(
                 block,
                 conf["cleanup_model"],
@@ -533,7 +622,7 @@ def wav_duration(path):
 
 def transcribe_live_wav(mono_wav_path, offset, keys, mode="SMART",
                         chunk_seconds=LIVE_SLICE_SECONDS, should_stop=None,
-                        session_factory=None):
+                        session_factory=None, model=""):
     """[(start, end, text)] by replaying a mono WAV through Live sessions.
 
     One short session per slice (each well under the ~8-minute server cap),
@@ -546,7 +635,7 @@ def transcribe_live_wav(mono_wav_path, offset, keys, mode="SMART",
     if session_factory is None:
         def session_factory(keys, mode):
             return livespeech.LiveSession.open_with_keys(
-                keys, mode=mode, should_stop=should_stop)
+                keys, mode=mode, should_stop=should_stop, model=model)
     with contextlib.closing(wave.open(str(mono_wav_path), "rb")) as wav:
         if wav.getnchannels() != 1 or wav.getsampwidth() != 2:
             raise api.ApiError(t("This recording is not a two-channel meeting."))

@@ -582,6 +582,9 @@ class TestHistoryNaming(unittest.TestCase):
         conf["transcribe_engine"] = "live"
         self.assertEqual(conf.transcribe_name(),
                          "live:gemini-transcribe-live-1")
+        conf["live_stt_model"] = "gemini-3.5-transcribe-live"
+        self.assertEqual(conf.transcribe_name(),
+                         "live:gemini-3.5-transcribe-live")
 
 
 class _Cfg(cfg.Config):

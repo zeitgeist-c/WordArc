@@ -513,6 +513,7 @@ DEFAULTS = {
     # cloud | live | local — where dictation, audio files and meetings are transcribed.
     "transcribe_engine": "cloud",
     "live_transcription_mode": "smart",  # smart | verbatim — live engine only
+    "live_stt_model": "gemini-transcribe-live-1",  # gemini-transcribe-live-1 | gemini-3.5-transcribe-live
     "local_stt_model": "large-v3-turbo",
     "local_stt_device": "auto",      # auto | cuda | vulkan | cpu
     "gemini_cleanup_model": "gemini-3.5-flash-lite",
@@ -1089,7 +1090,8 @@ class Config:
         if self.get("transcribe_engine") == "local":
             return f"local:{self.get('local_stt_model') or 'large-v3-turbo'}"
         if self.get("transcribe_engine") == "live":
-            model = livespeech.MODEL.removeprefix("models/")
+            model = livespeech.normalize_model(
+                self.get("live_stt_model")).removeprefix("models/")
             return f"live:{model}"
         return self["gemini_transcribe_model"]
 

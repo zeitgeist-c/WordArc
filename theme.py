@@ -282,8 +282,30 @@ def stylesheet(colors: Palette) -> str:
     QFrame#settingsDrawer QGroupBox {{
         padding: 20px 10px 10px 10px;
     }}
+    QDialog#toolSettingsDialog {{
+        background: {colors.window};
+        border: 1px solid {colors.border};
+        border-radius: 14px;
+    }}
+    QFrame#toolSettingsHeader {{
+        background: {colors.surface};
+        border: 0;
+        border-bottom: 1px solid {colors.border};
+    }}
+    QFrame#toolSettingsFooter {{
+        background: {colors.surface};
+        border: 0;
+        border-top: 1px solid {colors.border};
+    }}
+    QScrollArea#toolSettingsScroll {{
+        background: transparent;
+        border: 0;
+    }}
+    QScrollArea#toolSettingsScroll > QWidget > QWidget {{
+        background: transparent;
+    }}
     QLabel#drawerTitle {{
-        font-size: 10.5pt;
+        font-size: 11.5pt;
         font-weight: 700;
         color: {colors.text};
     }}
@@ -299,6 +321,39 @@ def stylesheet(colors: Palette) -> str:
     QPushButton#drawerCloseButton:hover {{
         background: {colors.hover};
         border-color: {colors.violet};
+    }}
+    QFrame#activityBar {{
+        background: {colors.surface};
+        border: 1px solid {colors.border};
+        border-radius: 10px;
+    }}
+    QFrame#activityBar[failed="true"] {{
+        border-color: {danger_border};
+    }}
+    QLabel#activityTitle {{
+        font-size: 9.5pt;
+        font-weight: 600;
+        color: {colors.text};
+    }}
+    QLabel#activityMeta {{
+        font-size: 8.5pt;
+        color: {colors.muted};
+    }}
+    QProgressBar#activityProgress {{
+        border: 0;
+        border-radius: 4px;
+        background: {colors.surface_alt};
+        min-height: 7px;
+        max-height: 7px;
+    }}
+    QProgressBar#activityProgress::chunk {{
+        background: {colors.primary};
+        border-radius: 4px;
+    }}
+    QPushButton#activityStopButton {{
+        min-height: 22px;
+        padding: 3px 10px;
+        font-size: 9pt;
     }}
     QTabWidget#settingsTabs QTabBar::tab {{
         background: transparent;
@@ -761,6 +816,42 @@ def stylesheet(colors: Palette) -> str:
         border-radius: 9px;
         padding: 2px 10px;
         font-weight: 700;
+    }}
+    QFrame#keyEditorPanel {{
+        background: {colors.surface_alt};
+        border: 1px solid {_mix(colors.border, colors.violet, 0.45)};
+        border-radius: 12px;
+    }}
+    QFrame#keyEditorPanel QLineEdit {{
+        background: {colors.surface};
+        min-height: 24px;
+    }}
+    QFrame#keyEditorPanel QPushButton {{
+        background: {colors.surface};
+    }}
+    QFrame#keyEditorPanel QPushButton:hover {{
+        background: {colors.hover};
+        border-color: {colors.violet};
+    }}
+    QFrame#keyEditorPanel QPushButton#primaryButton {{
+        background: {colors.primary};
+        border-color: {colors.primary};
+        color: #FFFFFF;
+    }}
+    QFrame#keyEditorPanel QPushButton#primaryButton:hover {{
+        background: {colors.primary_hover};
+        border-color: {colors.primary_hover};
+    }}
+    QLabel#keyEditorTitle {{
+        font-size: 10.5pt;
+        font-weight: 700;
+        color: {colors.text};
+    }}
+    QFrame#keyEditorRule {{
+        background: {subtle_border};
+        border: 0;
+        min-height: 1px;
+        max-height: 1px;
     }}
     """
 

@@ -173,12 +173,13 @@ Five shared sections under **Settings** (tool-specific options live in each tool
 
 **Audio and models**
 - **Where it runs** — `Batch Transcription (Gemini)`, `Instant Transcription (Gemini)` or `Local (this computer)`.
+- **Live model** — switch between `Gemini Transcribe Live 1` and `Gemini 3.5 Transcribe Live`.
 - **Cloud model** — the transcription model, with `Fetch model list`.
 - **Transcript cleanup** — one polish pass shared by dictation, meeting and audio files: model, `Fetch model list`, `Thinking` (`Model's own default`, or forced on/off).
 
 **Text and terms** — cleanup rules and custom vocabulary (`Names and terms`), so names and jargon survive transcription.
 
-**API keys** — stored in Windows Credential Manager under `WordArc/GeminiApiKey`, never in `config.json`. Usage counters (`Used today`, `All time`), test, reorder and one slot per row.
+**API keys** — stored in Windows Credential Manager under `WordArc/GeminiApiKey`, never in `config.json`. Usage counters (`Used today`, `All time`), an inline `Add API` / `Edit` form with show/hide toggle, test, reorder and one slot per row.
 
 ![API keys](./docs/screenshots/09-api-keys.png)
 
@@ -284,7 +285,8 @@ notifications.py           desktop cards and translation results
 hotkey.py                  global hotkeys
 api.py                     Gemini client and cleanup pass
 filetranscribe.py          audio-file transcription
-livespeech.py, tts_ema.py  offline Turkish text-to-speech
+job_progress.py            shared progress snapshots for long transcription and speech jobs
+livespeech.py, tts_ema.py  Gemini Live streaming and offline Turkish text-to-speech
 engine_discovery.py        local model discovery and selection
 cuda_*.py, cuda_libs.py    CUDA detection, recovery and DLL staging
 vulkan_*.py                whisper.cpp Vulkan discovery and execution

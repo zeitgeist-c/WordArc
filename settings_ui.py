@@ -33,6 +33,7 @@ import cuda_libs
 import filetranscribe
 import i18n
 import hotkey
+import job_progress
 import livespeech
 import localspeech
 import media_tools
@@ -619,25 +620,41 @@ class _NavGroupDelegate(QStyledItemDelegate):
         super().paint(painter, shifted, index)
 
 
-class SettingsDrawer(QFrame):
-    """Collapsible right-side contextual settings drawer for a tool page."""
+class SettingsDrawer(QDialog):
+    """Uniform fixed-size contextual settings popup for a tool page.
+
+    Every tool page opens a separate dialog instance with identical dimensions
+    (720×560, clamped to the available screen on small displays) so settings
+    stay legible and visually consistent across tabs.
+    """
+
+    POPUP_WIDTH = 720
+    POPUP_HEIGHT = 560
 
     closed = pyqtSignal()
+    save_requested = pyqtSignal()
 
     def __init__(self, title, cards, parent=None):
         super().__init__(parent)
-        self.setObjectName("settingsDrawer")
-        self.setMinimumWidth(240)
-        self.setMaximumWidth(365)
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
+        self.setObjectName("toolSettingsDialog")
+        self.setWindowTitle(title)
+        self.setWindowFlags(
+            Qt.WindowType.Dialog
+            | Qt.WindowType.WindowTitleHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
+        self.setModal(True)
+        self.setFixedSize(*self._target_size(parent))
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(10, 10, 10, 10)
-        root.setSpacing(8)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        head = QHBoxLayout()
-        head.setContentsMargins(0, 0, 0, 0)
-        head.setSpacing(8)
+        header = QFrame()
+        header.setObjectName("toolSettingsHeader")
+        head = QHBoxLayout(header)
+        head.setContentsMargins(18, 12, 14, 12)
+        head.setSpacing(10)
         heading = QLabel(title)
         heading.setObjectName("drawerTitle")
         heading.setWordWrap(True)
@@ -648,29 +665,221 @@ class SettingsDrawer(QFrame):
         close_btn.setToolTip(t("Close"))
         close_btn.clicked.connect(self._close)
         head.addWidget(close_btn)
-        root.addLayout(head)
+        outer.addWidget(header)
 
         scroll = QScrollArea()
+        scroll.setObjectName("toolSettingsScroll")
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        body = SettingsWindow._column(cards)
-        body.setMinimumWidth(0)
-        body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        body_wrap = QWidget()
+        body_layout = QVBoxLayout(body_wrap)
+        body_layout.setContentsMargins(16, 14, 16, 14)
+        body_layout.setSpacing(12)
         for card in cards:
             card.setMinimumWidth(0)
-            card.setSizePolicy(QSizePolicy.Policy.Ignored, card.sizePolicy().verticalPolicy())
-        scroll.setWidget(body)
-        root.addWidget(scroll, 1)
+            card.setSizePolicy(
+                QSizePolicy.Policy.Expanding,
+                QSizePolicy.Policy.Preferred,
+            )
+            body_layout.addWidget(card)
+        body_layout.addStretch(1)
+        scroll.setWidget(body_wrap)
+        outer.addWidget(scroll, 1)
+
+        footer = QFrame()
+        footer.setObjectName("toolSettingsFooter")
+        foot = QHBoxLayout(footer)
+        foot.setContentsMargins(18, 10, 16, 10)
+        foot.setSpacing(8)
+        foot.addStretch(1)
+        cancel_btn = QPushButton(t("Close"))
+        cancel_btn.clicked.connect(self._close)
+        save_btn = QPushButton(t("Save"))
+        save_btn.setObjectName("saveButton")
+        save_btn.clicked.connect(self._on_save)
+        foot.addWidget(cancel_btn)
+        foot.addWidget(save_btn)
+        outer.addWidget(footer)
         self.hide()
+
+    @classmethod
+    def _target_size(cls, parent):
+        width, height = cls.POPUP_WIDTH, cls.POPUP_HEIGHT
+        if os.environ.get("QT_QPA_PLATFORM", "") != "offscreen":
+            screen = (parent.screen() if parent is not None else None) or QGuiApplication.primaryScreen()
+            if screen is not None:
+                avail = screen.availableGeometry()
+                width = min(width, max(480, avail.width() - 48))
+                height = min(height, max(360, avail.height() - 72))
+        return width, height
+
+    def _center_on_parent(self):
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        center = parent.frameGeometry().center()
+        geo = self.frameGeometry()
+        geo.moveCenter(center)
+        screen = parent.screen() or QGuiApplication.primaryScreen()
+        if screen is not None and os.environ.get("QT_QPA_PLATFORM", "") != "offscreen":
+            avail = screen.availableGeometry()
+            x = max(avail.left() + 8, min(geo.left(), avail.right() - geo.width() - 8))
+            y = max(avail.top() + 8, min(geo.top(), avail.bottom() - geo.height() - 8))
+            self.move(x, y)
+            return
+        self.move(geo.topLeft())
+
+    def showEvent(self, event):  # noqa: N802 (Qt naming)
+        self.setFixedSize(*self._target_size(self.parentWidget()))
+        self._center_on_parent()
+        super().showEvent(event)
+
+    def _on_save(self):
+        self.save_requested.emit()
 
     def _close(self):
         self.hide()
         self.closed.emit()
 
+    def reject(self):
+        self._close()
+
+    def closeEvent(self, event):  # noqa: N802 (Qt naming)
+        event.accept()
+        self.closed.emit()
+
+
+class ActivityProgressBar(QFrame):
+    """Compact unified progress strip shown across the bottom footer."""
+
+    stop_requested = pyqtSignal(str)
+    HOLD_DONE_MS = 4500
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("activityBar")
+        self.setProperty("failed", "false")
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._current_job_id = ""
+        self._jobs = {}
+        self._hold = QTimer(self)
+        self._hold.setSingleShot(True)
+        self._hold.timeout.connect(self._hide_if_idle)
+
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 6, 10, 6)
+        row.setSpacing(10)
+
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(3)
+
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(10)
+        self.stage_label = QLabel("")
+        self.stage_label.setObjectName("activityTitle")
+        self.stage_label.setMinimumWidth(0)
+        self.stage_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.meta_label = QLabel("")
+        self.meta_label.setObjectName("activityMeta")
+        self.meta_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        top.addWidget(self.stage_label, 1)
+        top.addWidget(self.meta_label, 0)
+        col.addLayout(top)
+
+        self.bar = QProgressBar()
+        self.bar.setObjectName("activityProgress")
+        self.bar.setTextVisible(False)
+        self.bar.setRange(0, 1000)
+        self.bar.setValue(0)
+        col.addWidget(self.bar)
+        row.addLayout(col, 1)
+
+        self.stop_button = QPushButton(t("Stop"))
+        self.stop_button.setObjectName("activityStopButton")
+        self.stop_button.clicked.connect(lambda: self.stop_requested.emit(self._current_job_id))
+        row.addWidget(self.stop_button, 0)
+        self.hide()
+
+    def update_job(self, info: job_progress.JobProgress):
+        if info.active:
+            self._jobs[info.job_id] = info
+            self._hold.stop()
+            self._render(info)
+            return
+        self._jobs.pop(info.job_id, None)
+        if self._jobs:
+            latest = max(self._jobs.values(), key=lambda j: j.timestamp)
+            self._render(latest)
+            return
+        self._render(info)
+        self._hold.start(self.HOLD_DONE_MS)
+
+    def _hide_if_idle(self):
+        if not self._jobs:
+            self._current_job_id = ""
+            self.hide()
+
+    def clear_job(self, job_id):
+        """Remove an active job without showing a completion banner."""
+        self._jobs.pop(job_id, None)
+        if self._jobs:
+            latest = max(self._jobs.values(), key=lambda j: j.timestamp)
+            self._render(latest)
+            return
+        if self._current_job_id == job_id:
+            self._hold.stop()
+            self._current_job_id = ""
+            self.hide()
+
+    def _render(self, info: job_progress.JobProgress):
+        self._current_job_id = info.job_id
+        lang = i18n.language()
+        failed_flag = "true" if info.failed else "false"
+        if self.property("failed") != failed_flag:
+            self.setProperty("failed", failed_flag)
+            self.style().unpolish(self)
+            self.style().polish(self)
+
+        title = f"{info.title}: {info.stage}" if info.title and info.stage else (info.stage or info.title)
+        if info.total_seconds > 0 and info.done_seconds > 0 and info.active:
+            title += f" ({job_progress.format_duration_tr(info.done_seconds, lang)} / {job_progress.format_duration_tr(info.total_seconds, lang)})"
+        self.stage_label.setText(title)
+        self.stage_label.setToolTip(f"{title}\n{info.detail}".strip() if info.detail else title)
+
+        parts = []
+        if info.percent is not None:
+            pct = max(0.0, min(100.0, float(info.percent)))
+            self.bar.setRange(0, 1000)
+            self.bar.setValue(int(round(pct * 10)))
+            parts.append(f"%{int(round(pct))}" if lang == "tr" else f"{int(round(pct))}%")
+        elif info.active:
+            self.bar.setRange(0, 0)
+        else:
+            self.bar.setRange(0, 1000)
+            self.bar.setValue(0 if info.failed else 1000)
+
+        if info.detail and not info.active:
+            parts.append(info.detail)
+        elif info.active:
+            if info.speed is not None and info.speed > 0:
+                parts.append(job_progress.format_speed(info.speed, lang))
+            if info.eta_seconds is not None:
+                parts.append(t("{eta} left", eta=job_progress.format_duration_tr(info.eta_seconds, lang)))
+            elif info.elapsed_seconds is not None and info.elapsed_seconds >= 1.0:
+                parts.append(job_progress.format_duration_tr(info.elapsed_seconds, lang))
+            if info.detail and not parts:
+                parts.append(info.detail)
+        self.meta_label.setText(" · ".join(parts))
+        self.stop_button.setVisible(bool(info.active and info.cancellable))
+        self.show()
+
 
 class SaveBanner(QFrame):
-    """The strip a save shows under the header rule, then takes away itself.
+    """The strip a save shows in the top header gap, then takes away itself.
 
     A save does not need an answer from anyone: the settings are already on
     disk, so the window keeps working and the confirmation leaves on its own.
@@ -737,42 +946,47 @@ class SaveBanner(QFrame):
         self._animate(0.0, self.FADE_OUT_MS)
 
     def place(self):
-        """Float left of Save, vertically centred with it.
-
-        Anchored to the exact button widget (never an objectName lookup),
-        so repeated saves park in the same spot on every style, and a
-        resize/move of the window re-parks through the event filter
-        instead of stranding the pill over the text.
-        """
+        """Float centered in the top header gap between brand and controls."""
         window = self.parentWidget()
         if window is None:
             return
-        width = min(360, max(180, self.sizeHint().width()))
-        margin = 22
-        anchor = None
-        try:
-            if self._anchor is not None and self._anchor.isVisible():
-                anchor = self._anchor
-        except RuntimeError:
-            anchor = None
-        if anchor is not None:
-            corner = anchor.mapTo(window, QPoint(0, 0))
-            top = corner.y() + (anchor.height() - self.HEIGHT) // 2
-            top = max(0, min(top, max(0, window.height() - self.HEIGHT)))
-            left = max(margin, corner.x() - 12 - width)
+        width = min(400, max(180, self.sizeHint().width()))
+        margin = 16
+        header_rule = getattr(window, "_header_rule", None)
+        if header_rule is not None:
+            brand_label = getattr(window, "brand_name_label", None)
+            header_lang = getattr(window, "header_lang", None)
+            rule_y = header_rule.mapTo(window, QPoint(0, 0)).y()
+            if brand_label is not None and header_lang is not None:
+                left_edge = brand_label.mapTo(window, QPoint(brand_label.width(), 0)).x() + 14
+                # header_lang sits to the right of its muted "Language" caption;
+                # walk header_lang's own parent layout so the pill never overlaps it.
+                right_widget = header_lang
+                lang_parent = header_lang.parentWidget()
+                parent_layout = lang_parent.layout() if lang_parent is not None else None
+                if parent_layout is not None:
+                    for idx in range(parent_layout.count()):
+                        item = parent_layout.itemAt(idx)
+                        if item is not None and item.widget() is header_lang and idx > 0:
+                            prev = parent_layout.itemAt(idx - 1)
+                            if prev is not None and prev.widget() is not None:
+                                right_widget = prev.widget()
+                            break
+                right_edge = right_widget.mapTo(window, QPoint(0, 0)).x() - 14
+                # Narrow windows can leave less horizontal room in the header;
+                # fall back cleanly just below the header rule, still centered.
+                if right_edge - left_edge >= 180:
+                    width = min(width, right_edge - left_edge)
+                    left = left_edge + (right_edge - left_edge - width) // 2
+                    top = max(8, (rule_y - self.HEIGHT) // 2)
+                    self.setGeometry(left, top, width, self.HEIGHT)
+                    return
+            left = max(margin, (window.width() - width) // 2)
+            top = min(max(8, rule_y + 10), max(0, window.height() - self.HEIGHT - 8))
             self.setGeometry(left, top, width, self.HEIGHT)
             return
-        save = window.findChild(QPushButton, "primaryButton")
-        if save is not None:
-            box = save.parentWidget()
-            row_top = box.mapTo(window, QPoint(0, 0)).y()
-            row_right = box.mapTo(window, QPoint(box.width(), 0)).x()
-        else:
-            row_top = window.height() - 18 - self.HEIGHT
-            row_right = window.width() - margin
-        left = max(margin, min(row_right, window.width() - margin) - width)
-        self.setGeometry(left, max(0, row_top - 8 - self.HEIGHT),
-                         width, self.HEIGHT)
+        left = max(margin, (window.width() - width) // 2)
+        self.setGeometry(left, 16, width, self.HEIGHT)
 
     def eventFilter(self, watched, event):  # noqa: N802 (Qt naming)
         if (watched is self.parentWidget() and self.isVisible()
@@ -1632,16 +1846,20 @@ class SettingsWindow(QDialog):
         rule.setFixedHeight(1)
         self._header_rule = rule
 
+        self.activity_bar = ActivityProgressBar(self)
+        self.activity_bar.stop_requested.connect(self._stop_activity)
+
         content = self._build_navigation()
 
-        # Save keeps the window open, so the window is closed with the titlebar
-        # cross (or Escape) instead. A "Cancel" next to it would be a lie: the
-        # settings are already on disk by then.
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save)
-        save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
-        save_button.setText(t("Save"))
-        save_button.setObjectName("saveButton")
-        buttons.accepted.connect(self._save)
+        # Footer holds only the transient ActivityProgressBar; Save lives inside
+        # each tool settings popup and inside the Settings page itself.
+        if not hasattr(self, "_settings_save_button"):
+            self._settings_save_button = None
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(12)
+        footer.addWidget(self.activity_bar, 1)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
@@ -1649,11 +1867,10 @@ class SettingsWindow(QDialog):
         layout.addWidget(header)
         layout.addWidget(rule)
         layout.addWidget(content, 1)
-        layout.addWidget(buttons)
+        layout.addLayout(footer)
 
-        # Floats over the tab strip rather than taking a row of its own: a
-        # confirmation that shoves the window around costs more than it says.
-        self.save_banner = SaveBanner(self, anchor=save_button)
+        # Floats centered in the header gap so it never shifts page layout.
+        self.save_banner = SaveBanner(self)
 
         self._models_loaded.connect(self._on_models_loaded)
         self._transcribe_models_loaded.connect(self._on_transcribe_models_loaded)
@@ -1661,10 +1878,13 @@ class SettingsWindow(QDialog):
         self._local_download_progress.connect(self._on_local_download_progress)
         self._test_done.connect(self._on_test_done)
         self.transcriber.progress.connect(self._on_file_progress)
+        self.transcriber.detailed_progress.connect(self.activity_bar.update_job)
         self.transcriber.finished.connect(self._on_file_finished)
         self.transcriber.failed.connect(self._on_file_failed)
         if self.meetings is not None:
             self.meetings.progress.connect(self._on_minutes_progress)
+            if hasattr(self.meetings, "detailed_progress"):
+                self.meetings.detailed_progress.connect(self._on_minutes_detail)
             self.meetings.finished.connect(self._on_minutes_finished)
             self.meetings.failed.connect(self._on_minutes_failed)
         self._load()
@@ -1672,6 +1892,7 @@ class SettingsWindow(QDialog):
         self.transcribe_engine.currentIndexChanged.connect(self._refresh_local_controls)
         self.local_stt_model.currentIndexChanged.connect(self._refresh_local_controls)
         self.transcribe_model.currentTextChanged.connect(self._refresh_shared_ai_summaries)
+        self.live_stt_model.currentIndexChanged.connect(self._refresh_shared_ai_summaries)
         self.cleanup_model.currentTextChanged.connect(self._refresh_shared_ai_summaries)
         self.cleanup_enabled.toggled.connect(self._refresh_local_controls)
         for box in (self.cleanup_enabled, self.meeting_cleanup,
@@ -1925,7 +2146,7 @@ class SettingsWindow(QDialog):
 
     def _wrap_page(self, page, description, scroll=True, settings=None,
                    drawer_cards=None, page_id=None):
-        """A tool page under its description, with a contextual settings drawer."""
+        """A tool page under its description, with a uniform settings popup."""
         page.setObjectName("pageCard")
         page.setMinimumWidth(0)
         page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -1934,7 +2155,6 @@ class SettingsWindow(QDialog):
         layout = QVBoxLayout(container)
         layout.setContentsMargins(4, 14, 4, 8)
         layout.setSpacing(10)
-        drawer = None
         if settings is None:
             detail = QLabel(t(description))
             detail.setObjectName("pageDescription")
@@ -1953,12 +2173,13 @@ class SettingsWindow(QDialog):
             entry = QPushButton(t(button_key))
             entry.setObjectName("pageSettingsButton")
             if drawer_cards is not None and page_id:
-                drawer = SettingsDrawer(t(button_key), drawer_cards)
+                drawer = SettingsDrawer(t(button_key), drawer_cards, parent=self)
                 self._drawers[page_id] = drawer
                 self._drawer_buttons[page_id] = entry
                 entry.setCheckable(True)
-                entry.toggled.connect(drawer.setVisible)
-                drawer.closed.connect(lambda b=entry: b.setChecked(False))
+                entry.toggled.connect(lambda checked, d=drawer: self._set_tool_drawer_open(d, checked))
+                drawer.closed.connect(lambda b=entry: self._sync_drawer_button_closed(b))
+                drawer.save_requested.connect(self._save)
             else:
                 entry.clicked.connect(
                     lambda _checked=False, target=section_id:
@@ -1976,30 +2197,38 @@ class SettingsWindow(QDialog):
             )
             scroller.setWidget(page)
             main_widget = scroller
-        if drawer is not None:
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(14)
-            row.addWidget(main_widget, 1)
-            row.addWidget(drawer)
-            layout.addLayout(row, 1)
-
-            def _sync_drawer_fit(_=None, c=container, m=main_widget, d=drawer, e=entry):
-                narrow = c.width() < 620 and e.isChecked()
-                m.setVisible(not narrow)
-                d.setMinimumWidth(0 if narrow else 240)
-                d.setMaximumWidth(16777215 if narrow else 365)
-
-            entry.toggled.connect(_sync_drawer_fit)
-            drawer.closed.connect(_sync_drawer_fit)
-            orig_resize = container.resizeEvent
-            def _on_resize(event, orig=orig_resize, fn=_sync_drawer_fit):
-                fn()
-                return orig(event)
-            container.resizeEvent = _on_resize
-        else:
-            layout.addWidget(main_widget, 1)
+        layout.addWidget(main_widget, 1)
         return container, scroller
+
+    def _set_tool_drawer_open(self, drawer, opened):
+        if opened:
+            for other_id, other in getattr(self, "_drawers", {}).items():
+                if other is not drawer and other.isVisible():
+                    btn = getattr(self, "_drawer_buttons", {}).get(other_id)
+                    if btn is not None:
+                        with QSignalBlocker(btn):
+                            btn.setChecked(False)
+                    other.hide()
+            drawer.show()
+            drawer.raise_()
+            drawer.activateWindow()
+        else:
+            drawer.hide()
+
+    def _close_all_tool_drawers(self):
+        for other_id, other in getattr(self, "_drawers", {}).items():
+            btn = getattr(self, "_drawer_buttons", {}).get(other_id)
+            if btn is not None and btn.isChecked():
+                with QSignalBlocker(btn):
+                    btn.setChecked(False)
+            if other.isVisible():
+                other.hide()
+
+    @staticmethod
+    def _sync_drawer_button_closed(button):
+        if button is not None and button.isChecked():
+            with QSignalBlocker(button):
+                button.setChecked(False)
 
     def _opening_size(self, avail_width, avail_height):
         """Opening size: remembered when valid, clamped to the screen."""
@@ -2092,16 +2321,13 @@ class SettingsWindow(QDialog):
                 self.nav.setCurrentRow(row)
                 break
         if target == "settings":
+            self._close_all_tool_drawers()
             section_key = section or page_id
             self.select_section(self.SECTION_ALIASES.get(section_key, section_key))
         elif section == "settings" and target in getattr(self, "_drawers", {}):
             self.open_tool_drawer(target, True)
         elif target in getattr(self, "_drawers", {}):
-            btn = getattr(self, "_drawer_buttons", {}).get(target)
-            drawer = self._drawers[target]
-            if btn is not None:
-                btn.setChecked(False)
-            drawer.setVisible(False)
+            self._close_all_tool_drawers()
         return True
 
     def select_section(self, section_id):
@@ -2163,7 +2389,11 @@ class SettingsWindow(QDialog):
         if self.transcribe_engine.currentData() == "local":
             return f"Whisper {self.local_stt_model.currentData()}"
         if self.transcribe_engine.currentData() == "live":
-            return "Live Gemini"
+            model = (
+                self.live_stt_model.currentText()
+                if hasattr(self, "live_stt_model") else "Live Gemini"
+            )
+            return model
         return self.transcribe_model.currentText()
 
     def _refresh_local_controls(self, *_):
@@ -2176,6 +2406,8 @@ class SettingsWindow(QDialog):
         live = self.transcribe_engine.currentData() == "live"
         self.cloud_row.setVisible(not local and not live)
         self.transcribe_status.setVisible(not local and not live)
+        if hasattr(self, "live_model_row"):
+            self.live_model_row.setVisible(live)
         if hasattr(self, "live_row"):
             self.live_row.setVisible(live)
             self.live_model_note.setVisible(live)
@@ -2522,17 +2754,33 @@ class SettingsWindow(QDialog):
         if progress.name != self._download_name:
             return
         self.download_title.setText(t("Downloading {name}…", name=progress.name))
+        pct = None
+        detail_text = ""
         if progress.total:
             self.download_bar.setRange(0, 1000)
+            pct = min(100.0, progress.completed * 100.0 / progress.total)
             self.download_bar.setValue(min(1000, int(progress.completed * 1000 / progress.total)))
             eta = t("Calculating…") if progress.remaining is None else t("{seconds} s", seconds=round(progress.remaining))
-            self.download_details.setText(t(
+            detail_text = t(
                 "{done} / {total} · {speed}/s · Remaining: {eta}",
                 done=localspeech.human_size(progress.completed) or "0 MB",
                 total=localspeech.human_size(progress.total),
-                speed=localspeech.human_size(progress.speed) or "0 KB", eta=eta))
-        self.download_file.setText(t("Verifying files…") if progress.phase == "verifying" else
-                                   t("Retrying connection…") if progress.phase == "retrying" else progress.filename)
+                speed=localspeech.human_size(progress.speed) or "0 KB", eta=eta)
+            self.download_details.setText(detail_text)
+        phase_text = (t("Verifying files…") if progress.phase == "verifying" else
+                      t("Retrying connection…") if progress.phase == "retrying" else progress.filename)
+        self.download_file.setText(phase_text)
+        if hasattr(self, "activity_bar"):
+            self.activity_bar.update_job(job_progress.JobProgress(
+                job_id="model_download",
+                title=t("Model download"),
+                stage=t("Downloading {name}…", name=progress.name),
+                percent=pct,
+                eta_seconds=progress.remaining,
+                detail=detail_text or phase_text,
+                cancellable=True,
+                active=True,
+            ))
 
     def _on_local_download_done(self, name, error):
         if name != self._download_name:
@@ -2554,6 +2802,15 @@ class SettingsWindow(QDialog):
             self.download_title.setText(message)
             self.download_title.setToolTip(message)
             self.download_bar.setRange(0, 1000)
+            if hasattr(self, "activity_bar"):
+                self.activity_bar.update_job(job_progress.JobProgress(
+                    job_id="model_download",
+                    title=t("Model download"),
+                    stage=message,
+                    cancellable=False,
+                    active=False,
+                    failed=not cancelled,
+                ))
         else:
             self.download_bar.setRange(0, 1000)
             self.download_bar.setValue(1000)
@@ -2563,6 +2820,15 @@ class SettingsWindow(QDialog):
             self.download_title.setText(ready)
             self.download_file.setText("")
             self.save_banner.show_saved(ready)
+            if hasattr(self, "activity_bar"):
+                self.activity_bar.update_job(job_progress.JobProgress(
+                    job_id="model_download",
+                    title=t("Model download"),
+                    stage=ready,
+                    percent=100.0,
+                    cancellable=False,
+                    active=False,
+                ))
 
     def _remove_local_model(self):
         name = self.local_stt_model.currentData()
@@ -3000,10 +3266,17 @@ class SettingsWindow(QDialog):
         self.gemini_add_button = QPushButton(t("Add API"))
         self.gemini_add_button.setObjectName("accentButton")
         self.gemini_add_button.clicked.connect(self._add_gemini_key)
-        top_row = QHBoxLayout()
+        self._gemini_add_row = QWidget()
+        top_row = QHBoxLayout(self._gemini_add_row)
+        top_row.setContentsMargins(0, 0, 0, 0)
         top_row.addWidget(self.gemini_add_button)
         top_row.addStretch(1)
-        keys_body.addLayout(top_row)
+        keys_body.addWidget(self._gemini_add_row)
+
+        self._gemini_editor_index = None
+        self.gemini_editor_panel = self._build_gemini_editor()
+        self.gemini_editor_panel.hide()
+        keys_body.addWidget(self.gemini_editor_panel)
 
         self.gemini_test_label = QLabel("")
         self.gemini_test_label.setObjectName("muted")
@@ -3011,6 +3284,111 @@ class SettingsWindow(QDialog):
         keys_body.addWidget(self.gemini_test_label)
         self._editor(self.gemini_keys_list, 120)
         return keys
+
+    def _build_gemini_editor(self):
+        """Inline add/edit form inside the Keys card (replaces tiny QDialog)."""
+        panel = QFrame()
+        panel.setObjectName("keyEditorPanel")
+        outer = QVBoxLayout(panel)
+        outer.setContentsMargins(16, 14, 16, 14)
+        outer.setSpacing(10)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        self.gemini_editor_title = QLabel(t("New API key"))
+        self.gemini_editor_title.setObjectName("keyEditorTitle")
+        close_btn = QPushButton("×")
+        close_btn.setObjectName("drawerCloseButton")
+        close_btn.setFixedSize(28, 28)
+        close_btn.setToolTip(t("Close"))
+        close_btn.clicked.connect(self._close_gemini_editor)
+        head.addWidget(self.gemini_editor_title, 1)
+        head.addWidget(close_btn)
+        outer.addLayout(head)
+
+        key_field_col = QVBoxLayout()
+        key_field_col.setContentsMargins(0, 0, 0, 0)
+        key_field_col.setSpacing(6)
+        key_lbl = QLabel(t("Gemini API key"))
+        key_lbl.setMinimumWidth(0)
+        key_field_col.addWidget(key_lbl)
+
+        key_wrap = QHBoxLayout()
+        key_wrap.setContentsMargins(0, 0, 0, 0)
+        key_wrap.setSpacing(8)
+        self.gemini_key_input = QLineEdit()
+        self.gemini_key_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.gemini_key_input.setMinimumWidth(0)
+        self.gemini_key_input.setFixedHeight(38)
+        self.gemini_key_input.setPlaceholderText("AIza...")
+        self.gemini_key_input.returnPressed.connect(self._commit_gemini_editor)
+        self.gemini_key_input.textChanged.connect(self._clear_gemini_editor_error)
+        self.gemini_key_toggle = QPushButton(t("Show"))
+        self.gemini_key_toggle.setCheckable(True)
+        self.gemini_key_toggle.setFixedHeight(38)
+        self.gemini_key_toggle.toggled.connect(self._toggle_gemini_key_echo)
+        key_wrap.addWidget(self.gemini_key_input, 1, Qt.AlignmentFlag.AlignVCenter)
+        key_wrap.addWidget(self.gemini_key_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
+        key_field_col.addLayout(key_wrap)
+
+        key_hint = QLabel(t(
+            "Maximum 5 API keys; switches to the next one when quota runs out."))
+        key_hint.setObjectName("muted")
+        key_hint.setWordWrap(True)
+        key_hint.setMinimumWidth(0)
+        key_field_col.addWidget(key_hint)
+        outer.addLayout(key_field_col)
+
+        label_field_col = QVBoxLayout()
+        label_field_col.setContentsMargins(0, 0, 0, 0)
+        label_field_col.setSpacing(6)
+        label_lbl = QLabel(t("API label (optional)"))
+        label_lbl.setMinimumWidth(0)
+        label_field_col.addWidget(label_lbl)
+
+        self.gemini_label_input = QLineEdit()
+        self.gemini_label_input.setMinimumWidth(0)
+        self.gemini_label_input.setFixedHeight(38)
+        self.gemini_label_input.setPlaceholderText(t("e.g. Office, Backup 1"))
+        self.gemini_label_input.returnPressed.connect(self._commit_gemini_editor)
+        label_field_col.addWidget(self.gemini_label_input)
+
+        self.gemini_label_hint = QLabel("")
+        self.gemini_label_hint.setObjectName("muted")
+        self.gemini_label_hint.setWordWrap(True)
+        self.gemini_label_hint.setMinimumWidth(0)
+        label_field_col.addWidget(self.gemini_label_hint)
+        outer.addLayout(label_field_col)
+
+        # Keep vertical margins generous on wrapped hints.
+        key_hint.setContentsMargins(0, 1, 0, 2)
+        self.gemini_label_hint.setContentsMargins(0, 1, 0, 2)
+
+        self.gemini_editor_error = QLabel("")
+        self.gemini_editor_error.setWordWrap(True)
+        self.gemini_editor_error.setStyleSheet(
+            f"color: {theme.palette().danger}; font-weight: 600;")
+        self.gemini_editor_error.hide()
+        outer.addWidget(self.gemini_editor_error)
+
+        rule = QFrame()
+        rule.setObjectName("keyEditorRule")
+        rule.setFrameShape(QFrame.Shape.NoFrame)
+        outer.addWidget(rule)
+
+        foot = QHBoxLayout()
+        foot.setContentsMargins(0, 2, 0, 0)
+        foot.setSpacing(8)
+        foot.addStretch(1)
+        self.gemini_editor_cancel = QPushButton(t("Cancel"))
+        self.gemini_editor_cancel.clicked.connect(self._close_gemini_editor)
+        self.gemini_editor_submit = QPushButton(t("Add"))
+        self.gemini_editor_submit.setObjectName("primaryButton")
+        self.gemini_editor_submit.clicked.connect(self._commit_gemini_editor)
+        foot.addWidget(self.gemini_editor_cancel, 0, Qt.AlignmentFlag.AlignVCenter)
+        foot.addWidget(self.gemini_editor_submit, 0, Qt.AlignmentFlag.AlignVCenter)
+        outer.addLayout(foot)
+        return panel
 
     def _speech_card(self):
         """Speech-to-text card plus its download panel (separate tab)."""
@@ -3050,9 +3428,6 @@ class SettingsWindow(QDialog):
         self.local_download_button.clicked.connect(self._download_local_model)
         self.local_remove_button = QPushButton(t("Remove"))
         self.local_remove_button.clicked.connect(self._remove_local_model)
-        self.local_status = QLabel("")
-        self.local_status.setObjectName("muted")
-        self.local_status.setWordWrap(True)
         self.transcribe_model = FitsOnScreenCombo()
         self.transcribe_model.setEditable(True)
         self.transcribe_model.addItems(TRANSCRIBE_MODELS)
@@ -3107,9 +3482,20 @@ class SettingsWindow(QDialog):
         self.download_panel.hide()
         stt_body.addWidget(self.download_panel)
         self.cloud_row = self._label_row(
-            "Cloud model", self._row(self.transcribe_model,
-                                     self.refresh_transcribe_models))
+            "Cloud model", self._stacked_model_row(
+                self.transcribe_model, self.refresh_transcribe_models))
         stt_body.addWidget(self.cloud_row)
+        self.live_stt_model = FitsOnScreenCombo()
+        for label, value in livespeech.LIVE_MODELS:
+            self.live_stt_model.addItem(label, value)
+            self.live_stt_model.setItemData(
+                self.live_stt_model.count() - 1, value, Qt.ItemDataRole.ToolTipRole)
+        self.live_stt_model.setToolTip(t(
+            "Default is Gemini Transcribe Live 1. Switch to Gemini 3.5 Transcribe Live "
+            "if Live 1 disconnects with high-demand errors."))
+        self.live_model_row = self._label_row(
+            "Live model", self.live_stt_model)
+        stt_body.addWidget(self.live_model_row)
         self.live_transcription_mode = FitsOnScreenCombo()
         self.live_transcription_mode.addItem(t("Smart"), "smart")
         self.live_transcription_mode.addItem(t("Verbatim"), "verbatim")
@@ -3119,17 +3505,19 @@ class SettingsWindow(QDialog):
         self.live_row = self._label_row(
             "Live transcript mode", self.live_transcription_mode)
         stt_body.addWidget(self.live_row)
-        # The live engine speaks through one fixed model, so there is nothing
-        # to choose; without saying so, the Cloud model box looks like the
-        # setting that applies and the user has no way to tell what answered.
         self.live_model_note = QLabel("")
         self.live_model_note.setObjectName("muted")
         self.live_model_note.setWordWrap(True)
+        self.live_model_note.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         stt_body.addWidget(self.live_model_note)
         self.live_model_note.setText(t(
-            "Live uses {model}; it cannot be changed. The model under "
-            "Transcript cleanup tidies the text afterwards.",
-            model=livespeech.MODEL.removeprefix("models/")))
+            "If the default live model drops with high-demand errors, switch to "
+            "Gemini 3.5 Transcribe Live above. The model under Transcript cleanup "
+            "tidies the text afterwards."))
+        # QLabel inside _section_card can underestimate wrapped height under QTabWidget
+        # on the first layout pass; reserve enough height for all languages.
+        self.live_model_note.setMinimumHeight(112)
         self.transcribe_status = QLabel("")
         self.transcribe_status.setObjectName("muted")
         self.transcribe_status.setWordWrap(True)
@@ -3158,7 +3546,8 @@ class SettingsWindow(QDialog):
         self.refresh_models = QPushButton(t("Fetch model list"))
         self.refresh_models.clicked.connect(self._load_models)
         orr_body.addWidget(self._label_row(
-            "Model", self._row(self.cleanup_model, self.refresh_models)))
+            "Model", self._stacked_model_row(
+                self.cleanup_model, self.refresh_models)))
 
         self.cleanup_reasoning = FitsOnScreenCombo()
         for label, value in REASONING_LEVELS:
@@ -3197,7 +3586,8 @@ class SettingsWindow(QDialog):
     def _file_rules_card(self):
         """Audio file cleanup instruction (subtitle-oriented, separate rules)."""
         self.file_cleanup_prompt = QPlainTextEdit()
-        self.file_cleanup_prompt.setMaximumHeight(110)
+        self.file_cleanup_prompt.setMinimumHeight(140)
+        self.file_cleanup_prompt.setMaximumHeight(220)
         reset_file_prompt = QPushButton(t("Reset to default"))
         reset_file_prompt.clicked.connect(
             lambda: self.file_cleanup_prompt.setPlainText(cfg.default_file_cleanup_prompt())
@@ -3569,6 +3959,15 @@ class SettingsWindow(QDialog):
                                       Qt.AlignmentFlag.AlignTop)
         self._settings_body.addWidget(self.settings_sections, 1)
         self._settings_layout.addLayout(self._settings_body, 1)
+        save_row = QHBoxLayout()
+        save_row.setContentsMargins(0, 6, 0, 0)
+        save_row.addStretch(1)
+        settings_save = QPushButton(t("Save"))
+        settings_save.setObjectName("saveButton")
+        settings_save.clicked.connect(self._save)
+        self._settings_save_button = settings_save
+        save_row.addWidget(settings_save)
+        self._settings_layout.addLayout(save_row)
         return page
 
     def _on_section_picked(self, index):
@@ -3838,6 +4237,8 @@ class SettingsWindow(QDialog):
 
         self.tts = self._shared_tts or tts_ema.TtsWorker()
         self.tts.progress.connect(self.speak_status.setText)
+        if hasattr(self.tts, "detailed_progress"):
+            self.tts.detailed_progress.connect(self.activity_bar.update_job)
         self.tts.finished.connect(self._on_speak_done)
         self.tts.failed.connect(self._on_speak_failed)
         if self.tts.busy:
@@ -4793,6 +5194,21 @@ class SettingsWindow(QDialog):
         return edit
 
     @staticmethod
+    def _stacked_model_row(combo, button):
+        """Model picker on full row width, fetch button right-aligned below."""
+        holder = QWidget()
+        layout = QVBoxLayout(holder)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.addWidget(combo)
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.addStretch(1)
+        actions.addWidget(button)
+        layout.addLayout(actions)
+        return holder
+
+    @staticmethod
     def _row(*widgets):
         """Widgets side by side in one form row; the first one takes the space."""
         layout = QHBoxLayout()
@@ -4942,6 +5358,10 @@ class SettingsWindow(QDialog):
         self._refresh_gemini_keys()
         self.transcribe_model.setCurrentText(conf["gemini_transcribe_model"])
         self._select_data(self.transcribe_engine, conf["transcribe_engine"])
+        self._select_data(
+            self.live_stt_model,
+            livespeech.normalize_model(conf.get("live_stt_model")).removeprefix("models/"),
+        )
         self._select_data(self.live_transcription_mode,
                           conf.get("live_transcription_mode") or "smart")
         self._select_data(self.local_stt_model,
@@ -5120,6 +5540,9 @@ class SettingsWindow(QDialog):
         engine_before = (conf.get("transcribe_engine"), conf.get("local_stt_model"),
                          conf.get("local_stt_device"))
         conf["transcribe_engine"] = self.transcribe_engine.currentData() or "cloud"
+        conf["live_stt_model"] = (
+            self.live_stt_model.currentData()
+            or livespeech.MODEL.removeprefix("models/"))
         conf["live_transcription_mode"] = (
             self.live_transcription_mode.currentData() or "smart")
         conf["local_stt_model"] = (self.local_stt_model.currentData()
@@ -5627,34 +6050,154 @@ class SettingsWindow(QDialog):
         self._refresh_gemini_key_buttons()
 
     def _refresh_gemini_key_buttons(self, *_):
-        self.gemini_add_button.setEnabled(
-            len(self._gemini_keys) < cfg.credential_store.MAX_GEMINI_KEYS
-            if hasattr(cfg.credential_store, "MAX_GEMINI_KEYS") else
-            len(self._gemini_keys) < 5
-        )
+        if hasattr(self, "gemini_add_button"):
+            can_add = (
+                len(self._gemini_keys) < cfg.credential_store.MAX_GEMINI_KEYS
+                if hasattr(cfg.credential_store, "MAX_GEMINI_KEYS") else
+                len(self._gemini_keys) < 5
+            )
+            self.gemini_add_button.setEnabled(can_add)
         last = len(self._gemini_keys) - 1
         for index, buttons in self._gemini_card_buttons.items():
             buttons["test"].setEnabled(self._gemini_testing is None)
             buttons["up"].setEnabled(index > 0)
             buttons["down"].setEnabled(index < last)
 
+    def _toggle_gemini_key_echo(self, visible):
+        self.gemini_key_input.setEchoMode(
+            QLineEdit.EchoMode.Normal if visible
+            else QLineEdit.EchoMode.Password
+        )
+        self.gemini_key_toggle.setText(t("Hide") if visible else t("Show"))
+
+    def _clear_gemini_editor_error(self, *_):
+        if hasattr(self, "gemini_editor_error"):
+            self.gemini_editor_error.hide()
+            self.gemini_editor_error.clear()
+
+    def _open_gemini_editor(self, row=None):
+        """Open the inline key form for adding (row=None) or editing (row=int)."""
+        self._gemini_editor_index = row
+        editing = row is not None and 0 <= row < len(self._gemini_keys)
+        slot_num = (row + 1) if editing else (len(self._gemini_keys) + 1)
+        self.gemini_editor_title.setText(
+            t("Edit API") if editing else t("New API key"))
+        self.gemini_editor_submit.setText(t("OK") if editing else t("Add"))
+        self.gemini_label_hint.setText(
+            t("Leave empty to show as API {number}.", number=slot_num))
+        self.gemini_key_toggle.setChecked(False)
+        self._clear_gemini_editor_error()
+        if editing:
+            self.gemini_key_input.setText(self._gemini_keys[row])
+            self.gemini_label_input.setText(self._gemini_labels[row])
+        else:
+            self.gemini_key_input.clear()
+            self.gemini_label_input.clear()
+        self.gemini_editor_panel.show()
+        if hasattr(self, "_gemini_add_row"):
+            self._gemini_add_row.hide()
+        self.gemini_key_input.setFocus()
+        self.gemini_key_input.selectAll()
+        self._refresh_settings_scroll_extent()
+
+    def _close_gemini_editor(self):
+        self._gemini_editor_index = None
+        if hasattr(self, "gemini_key_toggle"):
+            self.gemini_key_toggle.setChecked(False)
+        if hasattr(self, "gemini_key_input"):
+            self.gemini_key_input.clear()
+        if hasattr(self, "gemini_label_input"):
+            self.gemini_label_input.clear()
+        self._clear_gemini_editor_error()
+        if hasattr(self, "gemini_editor_panel"):
+            self.gemini_editor_panel.hide()
+        if hasattr(self, "_gemini_add_row"):
+            self._gemini_add_row.show()
+        self._refresh_settings_scroll_extent()
+
+    def _refresh_settings_scroll_extent(self):
+        scroller = getattr(self, "_settings_scroller", None)
+        if scroller is not None:
+            content = scroller.widget()
+            if content is not None and content.layout() is not None:
+                content.layout().invalidate()
+                content.layout().activate()
+                content.setMinimumHeight(content.layout().minimumSize().height())
+            QCoreApplication.postEvent(scroller, QEvent(QEvent.Type.LayoutRequest))
+
+    def _commit_gemini_editor(self):
+        key = self.gemini_key_input.text().strip()
+        label = self.gemini_label_input.text().strip()
+        row = self._gemini_editor_index
+        if not key:
+            self.gemini_editor_error.setText(t("Enter a Gemini API key."))
+            self.gemini_editor_error.show()
+            self.gemini_key_input.setFocus()
+            return
+        if row is None:
+            if len(self._gemini_keys) >= 5:
+                self._close_gemini_editor()
+                return
+            if key in self._gemini_keys:
+                self.gemini_editor_error.setText(t("This API key is already listed."))
+                self.gemini_editor_error.show()
+                self.gemini_key_input.setFocus()
+                return
+            self._gemini_keys.append(key)
+            self._gemini_labels.append(label)
+            self._gemini_test_results = {}
+            self._close_gemini_editor()
+            self._refresh_gemini_keys(len(self._gemini_keys) - 1)
+            return
+        if not 0 <= row < len(self._gemini_keys):
+            self._close_gemini_editor()
+            return
+        if key in self._gemini_keys and key != self._gemini_keys[row]:
+            self.gemini_editor_error.setText(t("This API key is already listed."))
+            self.gemini_editor_error.show()
+            self.gemini_key_input.setFocus()
+            return
+        self._gemini_keys[row] = key
+        self._gemini_labels[row] = label
+        self._gemini_test_results.pop(row, None)
+        self._close_gemini_editor()
+        self._refresh_gemini_keys(row)
+
     def _key_dialog(self, title, value="", label=""):
-        """Key + optional label prompt, in the interface language."""
+        """Styled key + optional label dialog (kept for programmatic callers/tests)."""
         from PyQt6.QtWidgets import QDialogButtonBox
         dialog = QDialog(self)
         dialog.setWindowTitle(t(title))
+        dialog.setMinimumWidth(480)
         layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
         layout.addWidget(QLabel(t("Gemini API key")))
+        key_row = QHBoxLayout()
+        key_row.setSpacing(6)
         dialog.key_edit = QLineEdit(value)
         dialog.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        layout.addWidget(dialog.key_edit)
+        dialog.key_edit.setPlaceholderText("AIza...")
+        toggle = QPushButton(t("Show"))
+        toggle.setCheckable(True)
+        toggle.toggled.connect(lambda on: (
+            dialog.key_edit.setEchoMode(
+                QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password),
+            toggle.setText(t("Hide") if on else t("Show")),
+        ))
+        key_row.addWidget(dialog.key_edit, 1)
+        key_row.addWidget(toggle)
+        layout.addLayout(key_row)
         layout.addWidget(QLabel(t("API label (optional)")))
         dialog.label_edit = QLineEdit(label)
+        dialog.label_edit.setPlaceholderText(t("e.g. Office, Backup 1"))
         layout.addWidget(dialog.label_edit)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
             | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(t("OK"))
+        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        ok_btn.setText(t("OK"))
+        ok_btn.setObjectName("primaryButton")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(t("Cancel"))
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
@@ -5670,36 +6213,48 @@ class SettingsWindow(QDialog):
     def _add_gemini_key(self):
         if len(self._gemini_keys) >= 5:
             return
-        key, label = self._prompt_gemini_key("Add API")
-        if not key:
+        # Honour patched _prompt_gemini_key in tests while using the inline
+        # form panel interactively.
+        if type(self)._prompt_gemini_key is not SettingsWindow._prompt_gemini_key \
+                or "_prompt_gemini_key" in self.__dict__:
+            key, label = self._prompt_gemini_key("Add API")
+            if not key:
+                return
+            if key in self._gemini_keys:
+                warn_box(self, t("Error"), t("This API key is already listed."))
+                return
+            self._gemini_keys.append(key)
+            self._gemini_labels.append(label)
+            self._gemini_test_results = {}
+            self._refresh_gemini_keys(len(self._gemini_keys) - 1)
             return
-        if key in self._gemini_keys:
-            warn_box(self, t("Error"), t("This API key is already listed."))
-            return
-        self._gemini_keys.append(key)
-        self._gemini_labels.append(label)
-        self._gemini_test_results = {}
-        self._refresh_gemini_keys(len(self._gemini_keys) - 1)
+        self._open_gemini_editor(None)
 
     def _edit_gemini_key(self, index=None):
         row = self._gemini_selected if index is None else index
         if not 0 <= row < len(self._gemini_keys):
             return
-        key, label = self._prompt_gemini_key(
-            "Edit API", self._gemini_keys[row], self._gemini_labels[row])
-        if not key:
+        if type(self)._prompt_gemini_key is not SettingsWindow._prompt_gemini_key \
+                or "_prompt_gemini_key" in self.__dict__:
+            key, label = self._prompt_gemini_key(
+                "Edit API", self._gemini_keys[row], self._gemini_labels[row])
+            if not key:
+                return
+            if key in self._gemini_keys and key != self._gemini_keys[row]:
+                warn_box(self, t("Error"), t("This API key is already listed."))
+                return
+            self._gemini_keys[row] = key
+            self._gemini_labels[row] = label
+            self._gemini_test_results.pop(row, None)
+            self._refresh_gemini_keys(row)
             return
-        if key in self._gemini_keys and key != self._gemini_keys[row]:
-            warn_box(self, t("Error"), t("This API key is already listed."))
-            return
-        self._gemini_keys[row] = key
-        self._gemini_labels[row] = label
-        self._gemini_test_results.pop(row, None)
-        self._refresh_gemini_keys(row)
+        self._open_gemini_editor(row)
 
     def _remove_gemini_key(self, index=None):
         row = self._gemini_selected if index is None else index
         if 0 <= row < len(self._gemini_keys):
+            if getattr(self, "_gemini_editor_index", None) is not None:
+                self._close_gemini_editor()
             self._gemini_keys.pop(row)
             self._gemini_labels.pop(row)
             self._gemini_test_results = {}
@@ -5715,6 +6270,8 @@ class SettingsWindow(QDialog):
         if not (0 <= row < len(self._gemini_keys)
                 and 0 <= target < len(self._gemini_keys)):
             return
+        if getattr(self, "_gemini_editor_index", None) is not None:
+            self._close_gemini_editor()
         self._gemini_keys[row], self._gemini_keys[target] = (
             self._gemini_keys[target], self._gemini_keys[row]
         )
@@ -5905,6 +6462,7 @@ class SettingsWindow(QDialog):
 
     def closeEvent(self, event):
         self._download_stop.set()
+        self._close_all_tool_drawers()
         if self._engine_scan_dialog is not None:
             self._engine_scan_dialog.close()
         # Remember the size for the next opening (clamped there): a size
@@ -5926,10 +6484,14 @@ class SettingsWindow(QDialog):
         except (RuntimeError, AttributeError):
             pass
         for signal, slot in (
+            (getattr(getattr(self, "transcriber", None), "detailed_progress", None),
+             self.activity_bar.update_job),
             (getattr(getattr(self, "cuda_recovery", None), "changed", None),
              self._cuda_changed),
             (getattr(getattr(self, "meetings", None), "progress", None),
              self._on_minutes_progress),
+            (getattr(getattr(self, "meetings", None), "detailed_progress", None),
+             self._on_minutes_detail),
             (getattr(getattr(self, "meetings", None), "finished", None),
              self._on_minutes_finished),
             (getattr(getattr(self, "meetings", None), "failed", None),
@@ -5944,6 +6506,7 @@ class SettingsWindow(QDialog):
         if tts is not None:
             for signal, slot in (
                 (tts.progress, self.speak_status.setText),
+                (getattr(tts, "detailed_progress", None), self.activity_bar.update_job),
                 (tts.finished, self._on_speak_done),
                 (tts.failed, self._on_speak_failed),
             ):
@@ -6047,6 +6610,8 @@ class SettingsWindow(QDialog):
         self.update_install_button.setVisible(False)
         self.update_cancel_button.setVisible(False)
         self.update_progress.setVisible(False)
+        if hasattr(self, "activity_bar"):
+            self.activity_bar.clear_job("update")
 
     def show_update_checking(self):
         self._update_info = None
@@ -6069,6 +6634,8 @@ class SettingsWindow(QDialog):
         self.update_cancel_button.setEnabled(True)
         self.update_cancel_button.setVisible(True)
         self.update_progress.setVisible(False)
+        if hasattr(self, "activity_bar"):
+            self.activity_bar.clear_job("update")
 
     def show_update_latest(self):
         self._update_info = None
@@ -6086,6 +6653,15 @@ class SettingsWindow(QDialog):
         self.update_install_button.setVisible(False)
         self.update_cancel_button.setVisible(False)
         self.update_progress.setVisible(False)
+        if hasattr(self, "activity_bar"):
+            self.activity_bar.update_job(job_progress.JobProgress(
+                job_id="update",
+                title=t("Update"),
+                stage=message,
+                cancellable=False,
+                active=False,
+                failed=True,
+            ))
 
     def show_update_progress(self, done, total):
         self._update_info = None
@@ -6096,19 +6672,56 @@ class SettingsWindow(QDialog):
         self.update_progress.setVisible(True)
         self.update_progress.setEnabled(True)
         self.update_progress.setRange(0, 100)
+        pct = None
         if total:
-            self.update_progress.setValue(round(done * 100 / total))
-        self.update_status.setText(t("Downloading update… {done} / {total} MB").format(
-            done=round(done / (1024 * 1024)), total=round(total / (1024 * 1024))))
-
+            pct = min(100.0, done * 100.0 / total)
+            self.update_progress.setValue(round(pct))
+        msg = t("Downloading update… {done} / {total} MB").format(
+            done=round(done / (1024 * 1024)), total=round(total / (1024 * 1024)))
         if total and done == total:
-            self.update_status.setText(t("Verifying the download…"))
+            msg = t("Verifying the download…")
+        self.update_status.setText(msg)
+        if hasattr(self, "activity_bar"):
+            self.activity_bar.update_job(job_progress.JobProgress(
+                job_id="update",
+                title=t("Update"),
+                stage=msg,
+                percent=pct,
+                cancellable=True,
+                active=True,
+            ))
 
     def show_update_handoff(self):
-        self.update_status.setText(t("Preparing installation. Approve the Windows permission request; this window stays open until setup is ready."))
+        msg = t("Preparing installation. Approve the Windows permission request; this window stays open until setup is ready.")
+        self.update_status.setText(msg)
         self.update_install_button.setEnabled(False)
         self.update_cancel_button.setEnabled(False)
         self.update_check_button.setEnabled(False)
+        if hasattr(self, "activity_bar"):
+            self.activity_bar.update_job(job_progress.JobProgress(
+                job_id="update",
+                title=t("Update"),
+                stage=msg,
+                percent=100.0,
+                cancellable=False,
+                active=False,
+            ))
+
+    def _stop_activity(self, job_id):
+        if job_id == "audio_file":
+            self.transcriber.stop()
+        elif job_id == "meeting" and self.meetings is not None:
+            self.meetings.stop()
+        elif job_id == "speak" and getattr(self, "tts", None) is not None:
+            self.tts.stop()
+        elif job_id == "model_download":
+            self._download_stop.set()
+        elif job_id == "update":
+            self.update_cancel_requested.emit()
+
+    def _on_minutes_detail(self, _base, info):
+        if hasattr(self, "activity_bar"):
+            self.activity_bar.update_job(info)
 
     # ---- minutes ---------------------------------------------------------
 

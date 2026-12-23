@@ -75,20 +75,29 @@ class TestLiveEngineSettings(unittest.TestCase):
 
     def test_cloud_engine_hides_live_row(self):
         self._select_engine("cloud")
+        self.assertFalse(self.window.live_model_row.isVisibleTo(self.window))
         self.assertFalse(self.window.live_row.isVisibleTo(self.window))
         self.assertTrue(self.window.cloud_row.isVisibleTo(self.window))
 
     def test_live_settings_roundtrip_through_save_and_load(self):
         conf = self.window.conf
         self._select_engine("live")
+        self.assertTrue(self.window.live_model_row.isVisibleTo(self.window))
+        self.assertEqual(self.window.live_stt_model.currentData(),
+                         "gemini-transcribe-live-1")
+        model_index = self.window.live_stt_model.findData("gemini-3.5-transcribe-live")
+        self.window.live_stt_model.setCurrentIndex(model_index)
         mode_index = self.window.live_transcription_mode.findData("verbatim")
         self.window.live_transcription_mode.setCurrentIndex(mode_index)
         self.window._save()
         self.assertEqual(conf["transcribe_engine"], "live")
+        self.assertEqual(conf["live_stt_model"], "gemini-3.5-transcribe-live")
         self.assertEqual(conf["live_transcription_mode"], "verbatim")
         fresh = settings_ui.SettingsWindow(cfg.Config(), "wordarc toggle")
         fresh._load()
         self.assertEqual(fresh.transcribe_engine.currentData(), "live")
+        self.assertEqual(fresh.live_stt_model.currentData(),
+                         "gemini-3.5-transcribe-live")
         self.assertEqual(fresh.live_transcription_mode.currentData(),
                          "verbatim")
         fresh.close()

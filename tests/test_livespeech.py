@@ -23,6 +23,15 @@ def test_setup_message_unknown_mode_falls_back_to_smart():
     assert message["setup"]["inputAudioTranscription"] == {"mode": "SMART"}
 
 
+def test_setup_message_selects_live_model_with_default_fallback():
+    from livespeech import LiveSession, normalize_model
+    assert normalize_model("") == "models/gemini-transcribe-live-1"
+    assert normalize_model("unknown-model") == "models/gemini-transcribe-live-1"
+    assert normalize_model("gemini-3.5-transcribe-live") == "models/gemini-3.5-transcribe-live"
+    session = LiveSession(api_key="k", mode="SMART", model="gemini-3.5-transcribe-live")
+    assert session._setup_message()["setup"]["model"] == "models/gemini-3.5-transcribe-live"
+
+
 def test_frame_roundtrip_over_socketpair():
     import socket
     from livespeech import _Socket, _send_frame, _read_message

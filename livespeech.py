@@ -31,13 +31,28 @@ MAX_PCM = 8 * 60 * RATE * WIDTH  # soft limit: 8 min (the server cuts at 10 min)
 MIN_PCM = RATE * WIDTH // 5  # anything under 0.2 s is not counted as a recording
 MIME = "audio/pcm;rate=16000"
 MODEL = "models/gemini-transcribe-live-1"
+LEGACY_MODEL = "models/gemini-3.5-transcribe-live"
+LIVE_MODELS = (
+    ("Gemini Transcribe Live 1", "gemini-transcribe-live-1"),
+    ("Gemini 3.5 Transcribe Live", "gemini-3.5-transcribe-live"),
+)
+
+
+def normalize_model(name):
+    """Return a canonical 'models/...' live model id, defaulting to Live 1."""
+    clean = str(name or "").strip().removeprefix("models/")
+    valid = {value for _label, value in LIVE_MODELS}
+    if clean in valid:
+        return f"models/{clean}"
+    return MODEL
 
 
 class LiveSession:
     """A single live transcription session: open, push PCM, finish or cancel."""
 
-    def __init__(self, api_key, mode="SMART"):
+    def __init__(self, api_key, mode="SMART", model=""):
         self._key = (api_key or "").strip()
+        self._model = normalize_model(model) if model else MODEL
         self._mode = ("VERBATIM" if str(mode).strip().upper() == "VERBATIM"
                       else "SMART")
         self._lock = threading.Lock()
@@ -64,7 +79,7 @@ class LiveSession:
 
     @classmethod
     def open_with_keys(cls, keys, mode="SMART", socket_factory=None,
-                       should_stop=None):
+                       should_stop=None, model=""):
         """Try the keys in order; return the one whose setup was accepted.
 
         A session uses a single key: an auth error shows up at open time, not
@@ -78,7 +93,7 @@ class LiveSession:
             if not (key or "").strip():
                 continue
             tried += 1
-            session = cls(api_key=key, mode=mode)
+            session = cls(api_key=key, mode=mode, model=model)
             session.open(socket_factory=socket_factory)
             while not session.done.is_set():
                 if session.setup_ok.wait(0.2):
@@ -93,7 +108,7 @@ class LiveSession:
     def _setup_message(self):
         return {
             "setup": {
-                "model": MODEL,
+                "model": self._model,
                 "generationConfig": {"responseModalities": ["TEXT"]},
                 "inputAudioTranscription": {"mode": self._mode},
             },

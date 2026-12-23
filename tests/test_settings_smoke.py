@@ -685,6 +685,7 @@ class TestSettingsSmoke(unittest.TestCase):
     def test_every_tool_page_has_one_header_settings_entry(self):
         window = self.window
         window.show()
+        sizes = set()
         for page_id, _section_id, button_key in (
                 ("dictation", "dictation", "Dictation settings"),
                 ("meeting", "meeting", "Meeting settings"),
@@ -701,14 +702,18 @@ class TestSettingsSmoke(unittest.TestCase):
             self.assertEqual(entries[0].text(), t(button_key))
             self.assertTrue(_fully_on_screen(window, entries[0]), page_id)
             drawer = window._drawers[page_id]
-            self.assertFalse(drawer.isVisibleTo(window), page_id)
+            self.assertIsInstance(drawer, settings_ui.QDialog, page_id)
+            self.assertFalse(drawer.isVisible(), page_id)
             entries[0].click()
             self.app.processEvents()
             self.assertEqual(window.current_page(), page_id)
-            self.assertTrue(drawer.isVisibleTo(window), page_id)
+            self.assertTrue(drawer.isVisible(), page_id)
+            sizes.add((drawer.width(), drawer.height()))
             entries[0].click()
             self.app.processEvents()
-            self.assertFalse(drawer.isVisibleTo(window), page_id)
+            self.assertFalse(drawer.isVisible(), page_id)
+        self.assertEqual(len(sizes), 1, f"Popup sizes diverged: {sizes}")
+        self.assertEqual(next(iter(sizes)), (720, 560))
 
     def test_header_buttons_toggle_and_persist(self):
         # QMenu.exec() stays modal offscreen; the same flow (_apply_lang) is
@@ -919,42 +924,39 @@ class TestSettingsSmoke(unittest.TestCase):
             i18n.set_language(previous)
             self.app.processEvents()
 
-    def test_save_banner_floats_left_of_save(self):
+    def test_save_banner_floats_centered_in_header_gap(self):
         window = self.window
-        window.resize(920, 700)
+        window.resize(1040, 760)
         window.show()
         self.app.processEvents()
+        # No permanent footer Save button on tool pages; Settings page keeps its own Save.
+        self.assertEqual(window.findChildren(settings_ui.QDialogButtonBox), [])
+        self.assertIsNotNone(window._settings_save_button)
+        self.assertEqual(window._settings_save_button.objectName(), "saveButton")
+
         banner = window.save_banner
         banner.show_saved(t("Settings saved"))
         self.app.processEvents()
-        save = window.findChild(settings_ui.QPushButton, "primaryButton",
-                                settings_ui.Qt.FindChildOption.FindDirectChildrenOnly)
-        if save is None:
-            boxes = window.findChildren(settings_ui.QDialogButtonBox)
-            save = boxes[0].button(
-                settings_ui.QDialogButtonBox.StandardButton.Save)
         self.assertTrue(banner.isVisible())
         self.assertLessEqual(banner.width(), 360)
         self.assertGreaterEqual(banner.width(), 180)
-        # Left of the exact Save button, vertically centred with it: the
-        # same spot on every save, never covering the button or the text.
-        corner = save.mapTo(window, settings_ui.QPoint(0, 0))
-        self.assertEqual(banner.x() + banner.width(), corner.x() - 12)
-        centre = corner.y() + (save.height() - banner.height()) // 2
-        centre = max(0, min(centre, max(0, window.height() - banner.height())))
-        self.assertEqual(banner.y(), centre)
-        self.assertGreaterEqual(banner.x(), 0)
+        left_edge = window.brand_name_label.mapTo(
+            window, settings_ui.QPoint(window.brand_name_label.width(), 0)).x()
+        right_edge = window.header_lang.mapTo(window, settings_ui.QPoint(0, 0)).x()
+        self.assertGreaterEqual(banner.x(), left_edge)
+        self.assertLessEqual(banner.x() + banner.width(), right_edge)
+        rule_y = window._header_rule.mapTo(window, settings_ui.QPoint(0, 0)).y()
+        self.assertLessEqual(banner.y() + banner.height(), rule_y + 8)
         # Nothing to click, and it leaves on its own.
         self.assertTrue(banner.testAttribute(
             settings_ui.Qt.WidgetAttribute.WA_TransparentForMouseEvents))
         self.assertTrue(banner._hold.isActive())
-        # A resize while it is up keeps it left of Save.
+        # Resize keeps it inside window bounds and centered on narrow widths.
         window.resize(760, 600)
         self.app.processEvents()
-        corner = save.mapTo(window, settings_ui.QPoint(0, 0))
-        self.assertEqual(banner.x() + banner.width(), corner.x() - 12)
+        self.app.processEvents()
         self.assertGreaterEqual(banner.x(), 0)
-        # A second save parks in exactly the same place.
+        self.assertLessEqual(banner.x() + banner.width(), window.width())
         first = (banner.x(), banner.y(), banner.width(), banner.height())
         banner.show_saved(t("Settings saved"))
         self.app.processEvents()
@@ -1161,6 +1163,25 @@ class TestSettingsSmoke(unittest.TestCase):
         self.assertFalse(window._usage_timer.isActive())
         self.assertNotEqual(before, after)
         self.assertIn("27.09.2026 14:32:11", after)
+
+    def test_inline_gemini_editor_adds_shows_and_validates(self):
+        window = self.window
+        self.assertTrue(window.gemini_editor_panel.isHidden())
+        window.gemini_add_button.click()
+        self.assertFalse(window.gemini_editor_panel.isHidden())
+        self.assertEqual(window.gemini_editor_title.text(), t("New API key"))
+        window.gemini_editor_submit.click()
+        self.assertFalse(window.gemini_editor_error.isHidden())
+        window.gemini_key_input.setText("inline-key-1111")
+        window.gemini_label_input.setText("Ofis")
+        window.gemini_key_toggle.click()
+        self.assertEqual(window.gemini_key_input.echoMode(),
+                         settings_ui.QLineEdit.EchoMode.Normal)
+        self.assertEqual(window.gemini_key_toggle.text(), t("Hide"))
+        window.gemini_editor_submit.click()
+        self.assertTrue(window.gemini_editor_panel.isHidden())
+        self.assertEqual(window._gemini_keys, ["inline-key-1111"])
+        self.assertEqual(window._gemini_labels, ["Ofis"])
 
     def test_key_prompt_speaks_the_ui_language(self):
         import i18n
@@ -1512,17 +1533,17 @@ class TestSettingsSmoke(unittest.TestCase):
         self.app.processEvents()
         drawer = window._drawers["dictation"]
         btn = window._drawer_buttons["dictation"]
-        self.assertFalse(drawer.isVisibleTo(window))
+        self.assertFalse(drawer.isVisible())
         self.assertFalse(btn.isChecked())
 
         self.assertTrue(window.open_tool_drawer("dictation", True))
         self.app.processEvents()
-        self.assertTrue(drawer.isVisibleTo(window))
+        self.assertTrue(drawer.isVisible())
         self.assertTrue(btn.isChecked())
 
         self.assertTrue(window.open_tool_drawer("dictation", False))
         self.app.processEvents()
-        self.assertFalse(drawer.isVisibleTo(window))
+        self.assertFalse(drawer.isVisible())
         self.assertFalse(btn.isChecked())
 
         tmp = tempfile.TemporaryDirectory()
@@ -1576,14 +1597,14 @@ class TestTheWindowSurvivesABadAudioLibrary(unittest.TestCase):
              mock.patch.object(settings_ui.audio, "list_monitors", return_value=[]), \
              mock.patch.object(settings_ui.startup, "is_enabled", return_value=True):
             window = settings_ui.SettingsWindow(cfg.Config(), "wordarc toggle")
-        try:
-            self.assertEqual(window.nav.count(), 8)
-            self.assertEqual(window.mic.count(), 1)
-            self.assertEqual(window.mic.currentData(), "")
-            self.assertTrue(window.dictation_output.isReadOnly())
-        finally:
-            window.close()
-            window.deleteLater()
+            try:
+                self.assertEqual(window.nav.count(), 8)
+                self.assertEqual(window.mic.count(), 1)
+                self.assertEqual(window.mic.currentData(), "")
+                self.assertTrue(window.dictation_output.isReadOnly())
+            finally:
+                window.close()
+                window.deleteLater()
 
 
 class TestDeviceCards(unittest.TestCase):
