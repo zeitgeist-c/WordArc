@@ -244,6 +244,36 @@ class TestScreenshotCapture(unittest.TestCase):
         exported = overlay._export_image()
         self.assertIsNotNone(exported)
 
+    def test_ctrl_c_copies_even_when_width_box_has_focus(self):
+        overlay = self._make_overlay(selection=QRect(20, 20, 120, 80))
+        copied = []
+        overlay.copy_requested.connect(copied.append)
+        overlay.width_box.setFocus()
+        self.app.processEvents()
+        QTest.keyClick(overlay.width_box, Qt.Key.Key_C,
+                       Qt.KeyboardModifier.ControlModifier)
+        self.app.processEvents()
+        self.assertEqual(len(copied), 1)
+
+    def test_capture_screen_calls_force_foreground_helper(self):
+        controller, _, _ = self._multi_screen_controller(2)
+        second = controller._overlays[1]
+        with mock.patch.object(screenshot_capture,
+                               "_force_foreground_window") as force_fg:
+            controller._activate_overlay(second)
+            force_fg.assert_called_once_with(second)
+
+    def test_copy_image_to_clipboard_retries_transient_failure(self):
+        image = QImage(10, 10, QImage.Format.Format_RGB32)
+        image.fill(QColor("#112233"))
+        clip = mock.Mock()
+        clip.setPixmap.side_effect = [RuntimeError("busy"), None]
+        with mock.patch.object(screenshot_capture.QGuiApplication,
+                               "clipboard", return_value=clip), \
+             mock.patch.object(screenshot_capture.time, "sleep"):
+            screenshot_capture.copy_image_to_clipboard(image)
+        self.assertEqual(clip.setPixmap.call_count, 2)
+
     def test_ctrl_drag_copies_at_once(self):
         overlay = self._make_overlay()
         copied = []

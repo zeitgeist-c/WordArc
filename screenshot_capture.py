@@ -10,13 +10,16 @@ from __future__ import annotations
 from datetime import datetime
 import logging
 import queue
+import sys
 import threading
+import time
 from pathlib import Path
 
-from PyQt6.QtCore import (QBuffer, QIODevice, QPoint, QRect, QSize,
+from PyQt6.QtCore import (QBuffer, QEvent, QIODevice, QPoint, QRect, QSize,
                            QStandardPaths, Qt, QTimer, pyqtSignal)
 from PyQt6.QtGui import (QColor, QCursor, QFont, QGuiApplication, QIcon, QImage,
-                         QPainter, QPen, QPixmap, QScreen)
+                         QKeySequence, QPainter, QPen, QPixmap, QScreen,
+                         QShortcut)
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import (QButtonGroup, QColorDialog, QDialog,
                              QFileDialog, QFrame, QHBoxLayout,
@@ -165,8 +168,49 @@ class RegionOverlay(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setWindowTitle(t("Select screenshot area"))
         self._build_toolbar()
+        self._bind_shortcuts()
         self._rebuild(refresh=False)
         self._position_toolbar()
+
+    def _bind_shortcuts(self):
+        """Window-level shortcuts keep Ctrl+C/S/Z/Y working regardless of child focus."""
+        self._copy_shortcut = QShortcut(QKeySequence(QKeySequence.StandardKey.Copy), self)
+        self._copy_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._copy_shortcut.activated.connect(self._quick_copy)
+        self._save_shortcut = QShortcut(QKeySequence(QKeySequence.StandardKey.Save), self)
+        self._save_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._save_shortcut.activated.connect(self._quick_save)
+        self._undo_shortcut = QShortcut(QKeySequence(QKeySequence.StandardKey.Undo), self)
+        self._undo_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._undo_shortcut.activated.connect(self._undo)
+        self._redo_shortcut = QShortcut(QKeySequence("Ctrl+Y"), self)
+        self._redo_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._redo_shortcut.activated.connect(self._redo)
+        self._redo_shift_shortcut = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        self._redo_shift_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._redo_shift_shortcut.activated.connect(self._redo)
+        self.width_box.installEventFilter(self)
+        line_edit = self.width_box.lineEdit()
+        if line_edit is not None:
+            line_edit.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.KeyPress and obj in (
+                self.width_box, self.width_box.lineEdit()):
+            if (event.modifiers() & Qt.KeyboardModifier.ControlModifier
+                    and event.key() == Qt.Key.Key_C):
+                self._quick_copy()
+                return True
+            if event.key() == Qt.Key.Key_Escape:
+                self.cancelled.emit()
+                return True
+        return super().eventFilter(obj, event)
+
+    def _clear_width_focus(self):
+        if self.width_box.hasFocus() or (
+                self.width_box.lineEdit() is not None
+                and self.width_box.lineEdit().hasFocus()):
+            self.setFocus(Qt.FocusReason.OtherFocusReason)
 
     # ---- chrome ----------------------------------------------------------
 
@@ -275,6 +319,10 @@ class RegionOverlay(QWidget):
         self.width_box.setFixedWidth(36)
         self.width_box.setFixedHeight(25)
         self.width_box.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        line_edit = self.width_box.lineEdit()
+        if line_edit is not None:
+            line_edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+            line_edit.returnPressed.connect(self._clear_width_focus)
         self.width_box.valueChanged.connect(self._set_width)
         options.addWidget(self.width_box)
         self._toolbar_sep(options)
@@ -1308,8 +1356,7 @@ class ScreenshotController(QWidget):
             for overlay in self._overlays:
                 overlay.show()
                 overlay.raise_()
-            self._overlay.activateWindow()
-            self._overlay.setFocus()
+            _force_foreground_window(self._overlay)
         except Exception as exc:
             self._close_overlay()
             self._restore_owner()
@@ -1327,7 +1374,7 @@ class ScreenshotController(QWidget):
             overlay.toolbar.hide()
             overlay.update()
         self._overlay = current
-        current.activateWindow()
+        _force_foreground_window(current)
 
     def _screen_removed(self, screen):
         if (self._capture_timer.isActive() or self._overlays
@@ -1605,5 +1652,57 @@ class ScreenshotController(QWidget):
         super().closeEvent(event)
 
 
+def _force_foreground_window(widget) -> None:
+    """Bring the overlay to Win32 foreground even when opened from background.
+
+    Windows refuses plain SetForegroundWindow when another process owns focus,
+    so Qt's activateWindow() alone can leave Ctrl+C routed to the old app.
+    Attaching briefly to the foreground window's input thread transfers focus
+    reliably; failures fall back to Qt's activation without raising.
+    """
+    widget.raise_()
+    widget.activateWindow()
+    widget.setFocus()
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        target = int(widget.winId())
+        if not target:
+            return
+        foreground = user32.GetForegroundWindow()
+        if foreground == target:
+            return
+        fg_pid = wintypes.DWORD(0)
+        fg_tid = (user32.GetWindowThreadProcessId(foreground, ctypes.byref(fg_pid))
+                  if foreground else 0)
+        our_tid = kernel32.GetCurrentThreadId()
+        attached = False
+        try:
+            if fg_tid and fg_tid != our_tid:
+                attached = bool(user32.AttachThreadInput(fg_tid, our_tid, True))
+            user32.BringWindowToTop(wintypes.HWND(target))
+            user32.SetForegroundWindow(wintypes.HWND(target))
+            user32.SetFocus(wintypes.HWND(target))
+        finally:
+            if attached:
+                user32.AttachThreadInput(fg_tid, our_tid, False)
+    except Exception:
+        pass
+
+
 def copy_image_to_clipboard(image: QImage) -> None:
-    QGuiApplication.clipboard().setPixmap(QPixmap.fromImage(image))
+    pixmap = QPixmap.fromImage(image)
+    clipboard = QGuiApplication.clipboard()
+    for attempt in range(4):
+        try:
+            clipboard.setPixmap(pixmap)
+            return
+        except Exception:
+            if attempt == 3:
+                raise
+            time.sleep(0.03)

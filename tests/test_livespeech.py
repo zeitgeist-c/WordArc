@@ -5,7 +5,7 @@ def test_setup_message_smart():
     from livespeech import LiveSession
     session = LiveSession(api_key="k", mode="SMART")
     message = session._setup_message()
-    assert message["setup"]["model"] == "models/gemini-3.5-transcribe-live"
+    assert message["setup"]["model"] == "models/gemini-transcribe-live-1"
     assert message["setup"]["inputAudioTranscription"] == {"mode": "SMART"}
 
 
@@ -221,6 +221,23 @@ def test_open_without_key_raises():
     except LiveError:
         return
     raise AssertionError("a session opened without a key")
+
+
+def test_smart_final_drops_stale_interim_tail_after_completion():
+    from livespeech import CHUNK
+    session, server = _open_with_scripted_server(script=(
+        {"setupComplete": {}},
+        {"serverContent": {"interimInputTranscription": {
+            "text": "bu bir iki uc dort bes"}}},
+        {"serverContent": {"inputTranscription": {
+            "text": "bu bir uc dort"}}},
+        {"serverContent": {"generationComplete": True}},
+    ))
+    try:
+        session.push(b"\x00" * CHUNK * 3)
+        assert session.finish() == "bu bir uc dort"
+    finally:
+        server.close()
 
 
 def test_open_with_keys_falls_over_to_second_key():

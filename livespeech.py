@@ -30,7 +30,7 @@ CHUNK = 3200  # 100 ms, 1600 frames
 MAX_PCM = 8 * 60 * RATE * WIDTH  # soft limit: 8 min (the server cuts at 10 min)
 MIN_PCM = RATE * WIDTH // 5  # anything under 0.2 s is not counted as a recording
 MIME = "audio/pcm;rate=16000"
-MODEL = "models/gemini-3.5-transcribe-live"
+MODEL = "models/gemini-transcribe-live-1"
 
 
 class LiveSession:
@@ -181,7 +181,10 @@ class LiveSession:
                 self._send({"realtimeInput": {"audioStreamEnd": True}})
                 self._collect_final()
                 break
-            self.text = self._text()
+            final_text = self._text(final_only=True)
+            self.text = (final_text if (self._completed and final_text
+                                        and self._mode == "SMART")
+                         else self._text())
             if not self.text and not self.error and not self._closing:
                 if self.limit_hit.is_set():
                     self.error = t("Live transcription stops at 8 minutes.")
@@ -252,7 +255,11 @@ class LiveSession:
         # The server answers the end marker with generationComplete (usually
         # 0.3-0.7 s). It is also returned once the text settles; no endless wait.
         self._drain(0)
-        self._completed = False
+        if self._completed:
+            tail = _now() + 0.12
+            while _now() < tail and not self._closing:
+                self._drain(0.04)
+            return
         started = _now()
         last = self._text()
         changed = started
@@ -290,11 +297,11 @@ class LiveSession:
         except Exception:
             pass
 
-    def _text(self):
+    def _text(self, final_only=False):
         with self._lock:
             parts = [piece.strip() for piece in self._finals
                      if piece and piece.strip()]
-            interim = self._interim.strip()
+            interim = "" if final_only else self._interim.strip()
             if interim:
                 parts.append(interim)
             return " ".join(parts)
