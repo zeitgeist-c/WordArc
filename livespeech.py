@@ -27,8 +27,17 @@ PATH = ("/ws/google.ai.generativelanguage.v1beta.GenerativeService."
 RATE = 16000
 WIDTH = 2
 CHUNK = 3200  # 100 ms, 1600 frames
+CHUNK_SECONDS = CHUNK / float(RATE * WIDTH)
 MAX_PCM = 8 * 60 * RATE * WIDTH  # soft limit: 8 min (the server cuts at 10 min)
 MIN_PCM = RATE * WIDTH // 5  # anything under 0.2 s is not counted as a recording
+# The server rejects unpaced bursts ("Input stream rate exceeded"). Replay
+# callers (meetings) pace slightly faster than real time while staying below
+# the throttle verified against the live endpoint.
+DEFAULT_PACE_SECONDS = 0.03
+FINAL_WAIT_SECONDS = 5.0
+FINAL_SILENT_WAIT_SECONDS = 1.5
+FINAL_SETTLE_SECONDS = 0.3
+FINAL_TAIL_SECONDS = 0.12
 MIME = "audio/pcm;rate=16000"
 MODEL = "models/gemini-transcribe-live-1"
 LEGACY_MODEL = "models/gemini-3.5-transcribe-live"
@@ -36,6 +45,18 @@ LIVE_MODELS = (
     ("Gemini Transcribe Live 1", "gemini-transcribe-live-1"),
     ("Gemini 3.5 Transcribe Live", "gemini-3.5-transcribe-live"),
 )
+# BCP-47 hints for WordArc's speech-language dropdown values.
+# ``auto`` / empty omits languageCodes so the model detects automatically.
+_LANGUAGE_HINTS = {
+    "tr": "tr-TR",
+    "en": "en-US",
+    "de": "de-DE",
+    "fr": "fr-FR",
+    "es": "es-US",
+    "ar": "ar-EG",
+}
+_MAX_CUSTOM_VOCAB = 100
+_MAX_TERM_LEN = 80
 
 
 def normalize_model(name):
@@ -47,14 +68,68 @@ def normalize_model(name):
     return MODEL
 
 
+def language_codes(code):
+    """Map a WordArc language setting to Gemini Live BCP-47 ``languageCodes``."""
+    raw = str(code or "").strip()
+    if not raw or raw.lower() == "auto":
+        return []
+    mapped = _LANGUAGE_HINTS.get(raw.lower())
+    if mapped:
+        return [mapped]
+    if "-" in raw and len(raw) >= 4:
+        head, tail = raw.split("-", 1)
+        if head.isalpha() and len(head) in (2, 3) and tail:
+            return [f"{head.lower()}-{tail}"]
+    return []
+
+
+def parse_custom_vocabulary(prompt, limit=_MAX_CUSTOM_VOCAB):
+    """Extract deduplicated glossary terms from a free-text prompt.
+
+    WordArc's dictation glossary accepts comma/newline-separated names and
+    terms. Long prose sentences are ignored so instructions never pollute
+    Gemini's ``customVocabulary`` list.
+    """
+    text = str(prompt or "").strip()
+    if not text:
+        return []
+    seen = set()
+    terms = []
+    for line in text.replace(";", "\n").splitlines():
+        for piece in line.split(","):
+            term = " ".join(piece.split()).strip(" .:-•*")
+            if not term or len(term) > _MAX_TERM_LEN:
+                continue
+            if len(term.split()) > 6:
+                continue
+            key = term.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            terms.append(term)
+            if len(terms) >= limit:
+                return terms
+    return terms
+
+
 class LiveSession:
     """A single live transcription session: open, push PCM, finish or cancel."""
 
-    def __init__(self, api_key, mode="SMART", model=""):
+    def __init__(self, api_key, mode="SMART", model="", language="",
+                 prompt="", manual_vad=None, pace_seconds=0.0):
         self._key = (api_key or "").strip()
         self._model = normalize_model(model) if model else MODEL
         self._mode = ("VERBATIM" if str(mode).strip().upper() == "VERBATIM"
                       else "SMART")
+        self._language_codes = language_codes(language)
+        self._custom_vocabulary = parse_custom_vocabulary(prompt)
+        # Google recommends manual endpointing (activityStart/activityEnd) for
+        # SMART mode so natural mid-dictation pauses do not trigger premature
+        # generationComplete or mid-stream disconnects. VERBATIM keeps server
+        # automatic VAD unless a caller explicitly opts in.
+        self._manual_vad = (self._mode == "SMART" if manual_vad is None
+                            else bool(manual_vad))
+        self._pace_seconds = max(0.0, float(pace_seconds or 0.0))
         self._lock = threading.Lock()
         self._queue = queue.Queue()
         self._thread = None
@@ -68,6 +143,8 @@ class LiveSession:
         self._opened = 0.0
         self._end_seen = False
         self._completed = False
+        self._saw_completed = False
+        self._activity_open = False
         self.error = ""
         self.silent = False
         self.broken = False
@@ -79,7 +156,8 @@ class LiveSession:
 
     @classmethod
     def open_with_keys(cls, keys, mode="SMART", socket_factory=None,
-                       should_stop=None, model=""):
+                       should_stop=None, model="", language="", prompt="",
+                       manual_vad=None, pace_seconds=0.0):
         """Try the keys in order; return the one whose setup was accepted.
 
         A session uses a single key: an auth error shows up at open time, not
@@ -93,7 +171,9 @@ class LiveSession:
             if not (key or "").strip():
                 continue
             tried += 1
-            session = cls(api_key=key, mode=mode, model=model)
+            session = cls(api_key=key, mode=mode, model=model,
+                          language=language, prompt=prompt,
+                          manual_vad=manual_vad, pace_seconds=pace_seconds)
             session.open(socket_factory=socket_factory)
             while not session.done.is_set():
                 if session.setup_ok.wait(0.2):
@@ -106,13 +186,21 @@ class LiveSession:
         raise LiveError(last_error or t("Live transcription failed."))
 
     def _setup_message(self):
-        return {
-            "setup": {
-                "model": self._model,
-                "generationConfig": {"responseModalities": ["TEXT"]},
-                "inputAudioTranscription": {"mode": self._mode},
-            },
+        transcription = {"mode": self._mode}
+        if self._language_codes:
+            transcription["languageCodes"] = list(self._language_codes)
+        if self._custom_vocabulary:
+            transcription["customVocabulary"] = list(self._custom_vocabulary)
+        setup = {
+            "model": self._model,
+            "generationConfig": {"responseModalities": ["TEXT"]},
+            "inputAudioTranscription": transcription,
         }
+        if self._manual_vad:
+            setup["realtimeInputConfig"] = {
+                "automaticActivityDetection": {"disabled": True},
+            }
+        return {"setup": setup}
 
     def preview(self):
         """Text to put on screen while the recording runs (thread-safe)."""
@@ -129,10 +217,11 @@ class LiveSession:
         if pcm and not self.done.is_set():
             self._queue.put(pcm)
 
-    def finish(self):
+    def finish(self, timeout=None):
         self._queue.put(None)
         if self._thread is not None:
-            self._thread.join(timeout=25)
+            wait = timeout if timeout is not None else self._finish_timeout()
+            self._thread.join(timeout=wait)
         if self.broken:
             # The stream died mid-slice: any partial text is incomplete and
             # must not count as a finished slice.
@@ -146,6 +235,13 @@ class LiveSession:
         if self._sent < MIN_PCM:
             raise LiveError(t("Recording too short, speak for at least 0.3 s"))
         raise SilenceError(t("No speech detected"))
+
+    def _finish_timeout(self):
+        if self._pace_seconds <= 0:
+            return 25.0
+        # Account for paced replay of long slices (e.g. up to 8 min meetings).
+        max_chunks = (MAX_PCM + CHUNK - 1) // CHUNK
+        return max(25.0, max_chunks * self._pace_seconds + 20.0)
 
     def cancel(self):
         self._closing = True
@@ -166,6 +262,7 @@ class LiveSession:
             self._opened = _now()
             pending = bytearray()
             ending = False
+            next_send = self._opened
             while not self._closing:
                 self._drain(0)
                 if self.error:
@@ -181,25 +278,55 @@ class LiveSession:
                         pending.clear()
                         ending = True
                         break
-                    size = len(pending) if ending else CHUNK
+                    if ending and self._pace_seconds > 0 and len(pending) > CHUNK:
+                        size = CHUNK
+                    else:
+                        size = len(pending) if ending else CHUNK
                     if self._sent + size > MAX_PCM:
                         size = MAX_PCM - self._sent
+                    if self._manual_vad and not self._activity_open:
+                        self._send({"realtimeInput": {"activityStart": {}}})
+                        self._activity_open = True
+                    if self._pace_seconds > 0:
+                        wait = next_send - _now()
+                        if wait > 0:
+                            time.sleep(wait)
+                        self._drain(0)
+                        if self.error or self._closing:
+                            break
+                        next_send = _now() + self._pace_seconds
                     self._send_audio(bytes(pending[:size]))
                     del pending[:size]
+                if self.error or self._closing:
+                    break
                 if not ending:
                     continue
                 if self._sent < MIN_PCM:
                     self.error = t("Recording too short, "
                                    "speak for at least 0.3 s")
                     break
-                self._send_audio(b"\x00" * (RATE * WIDTH * 12 // 100))
-                self._send({"realtimeInput": {"audioStreamEnd": True}})
+                # Wait for the final turn after this marker, not an earlier
+                # mid-session pause's generationComplete.
+                self._completed = False
+                if self._manual_vad:
+                    if self._activity_open:
+                        self._send({"realtimeInput": {"activityEnd": {}}})
+                        self._activity_open = False
+                else:
+                    self._send_audio(b"\x00" * (RATE * WIDTH * 12 // 100))
+                    self._send({"realtimeInput": {"audioStreamEnd": True}})
                 self._collect_final()
                 break
             final_text = self._text(final_only=True)
-            self.text = (final_text if (self._completed and final_text
-                                        and self._mode == "SMART")
-                         else self._text())
+            if self._mode == "SMART":
+                if self._completed and final_text:
+                    self.text = final_text
+                elif self._saw_completed and final_text and not self._interim.strip():
+                    self.text = final_text
+                else:
+                    self.text = self._text()
+            else:
+                self.text = self._text()
             if not self.text and not self.error and not self._closing:
                 if self.limit_hit.is_set():
                     self.error = t("Live transcription stops at 8 minutes.")
@@ -268,28 +395,38 @@ class LiveSession:
 
     def _collect_final(self):
         # The server answers the end marker with generationComplete (usually
-        # 0.3-0.7 s). It is also returned once the text settles; no endless wait.
+        # 0.2-1.2 s; longer for multi-minute manual-VAD turns). Pure silence
+        # in manual mode emits no generationComplete, so bail out faster when
+        # no text has arrived at all.
         self._drain(0)
         if self._completed:
-            tail = _now() + 0.12
-            while _now() < tail and not self._closing:
+            tail = _now() + FINAL_TAIL_SECONDS
+            while _now() < tail and not self._closing and not self.error:
                 self._drain(0.04)
             return
         started = _now()
         last = self._text()
         changed = started
-        while _now() - started < 1.5 and not self._closing:
+        had_text = bool(last)
+        wait_limit = FINAL_WAIT_SECONDS if (self._manual_vad or had_text) else FINAL_SILENT_WAIT_SECONDS
+        while _now() - started < wait_limit and not self._closing:
             self._drain(0.04)
+            if self.error:
+                return
             if self._completed:
-                tail = _now() + 0.12
-                while _now() < tail and not self._closing:
+                tail = _now() + FINAL_TAIL_SECONDS
+                while _now() < tail and not self._closing and not self.error:
                     self._drain(0.04)
                 return
             text = self._text()
+            if text:
+                had_text = True
             if text != last:
                 last = text
                 changed = _now()
-            if _now() - started >= 0.9 and _now() - changed >= 0.3:
+            if not had_text and _now() - started >= FINAL_SILENT_WAIT_SECONDS:
+                return
+            if not self._manual_vad and _now() - started >= 0.9 and _now() - changed >= FINAL_SETTLE_SECONDS:
                 return
 
     def _close(self):
@@ -328,6 +465,14 @@ class LiveSession:
         content = message.get("serverContent") or {}
         if content.get("generationComplete") or content.get("turnComplete"):
             self._completed = True
+            self._saw_completed = True
+            # In SMART mode, a turn completion means the finalized transcript
+            # superseded any earlier interim hypothesis (e.g. a filler-word tail
+            # left behind by word-count subtraction).
+            if self._mode == "SMART":
+                with self._lock:
+                    if self._finals:
+                        self._interim = ""
         interim = content.get("interimInputTranscription") or {}
         final = content.get("inputTranscription") or {}
         with self._lock:
@@ -335,13 +480,24 @@ class LiveSession:
                 self._interim = interim["text"]
             if final.get("text"):
                 text = final["text"].strip()
-                if self._finals and text.startswith(self._finals[-1].strip()):
-                    self._finals[-1] = text
-                elif text:
-                    self._finals.append(text)
+                if text:
+                    if self._mode == "SMART":
+                        # Per Gemini Live docs, SMART mode sends the complete
+                        # cumulative transcript on every final turn — replace
+                        # instead of appending or mid-session rewrites duplicate.
+                        self._finals = [text]
+                    elif self._finals and text.startswith(self._finals[-1].strip()):
+                        self._finals[-1] = text
+                    else:
+                        self._finals.append(text)
                 # The final text can lag behind the interim it replaced; the
                 # rest of the interim is kept on screen.
                 self._interim = _remainder(self._interim, text)
+            elif "text" not in final and "inputTranscription" in content and self._mode == "SMART":
+                # Per Gemini Live docs: in SMART mode, a voice edit that clears
+                # all text emits inputTranscription with text unset (treat as "").
+                self._finals = []
+                self._interim = ""
 
 
 def _remainder(interim, final):

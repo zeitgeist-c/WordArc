@@ -375,7 +375,8 @@ class MeetingPipeline(QObject):
             for path, speaker in ((mine, "mine"), (theirs, "theirs")):
                 for start, end, body in transcribe_live_wav(
                         path, 0.0, keys, mode=mode,
-                        should_stop=self._check, model=live_model):
+                        should_stop=self._check, model=live_model,
+                        language=language, prompt=hint):
                     segments.append((start, end, body, speaker))
             if not segments:
                 raise api.ApiError(t(
@@ -622,7 +623,8 @@ def wav_duration(path):
 
 def transcribe_live_wav(mono_wav_path, offset, keys, mode="SMART",
                         chunk_seconds=LIVE_SLICE_SECONDS, should_stop=None,
-                        session_factory=None, model=""):
+                        session_factory=None, model="", language="",
+                        prompt="", pace_seconds=None):
     """[(start, end, text)] by replaying a mono WAV through Live sessions.
 
     One short session per slice (each well under the ~8-minute server cap),
@@ -632,10 +634,14 @@ def transcribe_live_wav(mono_wav_path, offset, keys, mode="SMART",
     answers are silence and skipped; when every slice stays silent the caller
     raises its usual empty-audio error.
     """
+    if pace_seconds is None:
+        pace_seconds = livespeech.DEFAULT_PACE_SECONDS
     if session_factory is None:
         def session_factory(keys, mode):
             return livespeech.LiveSession.open_with_keys(
-                keys, mode=mode, should_stop=should_stop, model=model)
+                keys, mode=mode, should_stop=should_stop, model=model,
+                language=language, prompt=prompt,
+                pace_seconds=pace_seconds)
     with contextlib.closing(wave.open(str(mono_wav_path), "rb")) as wav:
         if wav.getnchannels() != 1 or wav.getsampwidth() != 2:
             raise api.ApiError(t("This recording is not a two-channel meeting."))

@@ -478,7 +478,7 @@ class TestLiveControllerRescue(unittest.TestCase):
         session = mock.Mock()
         session.finish.return_value = "yazi"
 
-        def fake_open(keys, mode, model=""):
+        def fake_open(keys, mode, model="", language="", prompt=""):
             session.generation = controller._live_generation
             return session
 

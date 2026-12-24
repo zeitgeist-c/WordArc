@@ -188,17 +188,21 @@ class _LiveOpener(QObject):
     opened = pyqtSignal(object)
     failed = pyqtSignal(str)
 
-    def __init__(self, keys, mode, generation=0, model="", parent=None):
+    def __init__(self, keys, mode, generation=0, model="", language="",
+                 prompt="", parent=None):
         super().__init__(parent)
         self._keys = list(keys)
         self._mode = mode
         self._model = model
+        self._language = language
+        self._prompt = prompt
         self._generation = generation
 
     def run(self):
         try:
             session = livespeech.LiveSession.open_with_keys(
-                self._keys, self._mode, model=self._model)
+                self._keys, self._mode, model=self._model,
+                language=self._language, prompt=self._prompt)
         except livespeech.LiveError as exc:
             self.failed.emit(str(exc))
             return
@@ -994,9 +998,13 @@ class WordArc:
         self.live_start_slot = start
         mode = self.conf.get("live_transcription_mode", "smart") or "smart"
         live_model = self.conf.get("live_stt_model", "") or ""
+        language = self.conf.get("language", "") or ""
+        prompt = self.conf.get("transcribe_prompt", "") or ""
         self._live_opener = _LiveOpener(ordered, mode,
                                         generation=self._live_generation,
-                                        model=live_model)
+                                        model=live_model,
+                                        language=language,
+                                        prompt=prompt)
         self._live_opener.opened.connect(self._on_live_opened)
         gen = self._live_generation
         self._live_opener.failed.connect(

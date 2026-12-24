@@ -387,6 +387,32 @@ class TestLiveWavTimestampsAndEngineConf(unittest.TestCase):
         self.assertAlmostEqual(start, 5.0, places=3)
         self.assertAlmostEqual(stop, 6.0, places=3)
 
+    def test_transcribe_live_wav_passes_language_prompt_and_pacing(self):
+        workdir = tempfile.mkdtemp(prefix="wordarc-test-live-")
+        self.addCleanup(shutil.rmtree, workdir, True)
+        path = os.path.join(workdir, "mono.wav")
+        with wave.open(path, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(array.array("h", [0] * 16000).tobytes())
+
+        session = mock.Mock()
+        session.finish.return_value = "selam"
+        with mock.patch.object(meeting.livespeech.LiveSession, "open_with_keys",
+                               return_value=session) as opener:
+            segs = meeting.transcribe_live_wav(
+                path, offset=0.0, keys=["k"], mode="SMART",
+                model="gemini-transcribe-live-1",
+                language="tr", prompt="WordArc, Mahmut",
+                chunk_seconds=10.0)
+        self.assertEqual(segs[0][2], "selam")
+        opener.assert_called_once_with(
+            ["k"], mode="SMART", should_stop=None,
+            model="gemini-transcribe-live-1",
+            language="tr", prompt="WordArc, Mahmut",
+            pace_seconds=meeting.livespeech.DEFAULT_PACE_SECONDS)
+
     def test_meeting_engine_conf_getitem_matches_override(self):
         wrapped = meeting._MeetingEngineConf({"transcribe_engine": "cloud"}, "local")
         self.assertEqual(wrapped.get("transcribe_engine"), "local")

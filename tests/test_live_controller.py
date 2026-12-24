@@ -83,7 +83,7 @@ def test_cloud_engine_keeps_old_path():
 
 def test_live_start_opens_session_and_streams():
     import livespeech
-    controller = _live_controller()
+    controller = _live_controller(language="tr", transcribe_prompt="WordArc, Supabase")
     session = mock.Mock()
     session.generation = 1
     session.preview.return_value = ""
@@ -94,7 +94,9 @@ def test_live_start_opens_session_and_streams():
          mock.patch.object(wordarc, "_LiveOpener",
                            wraps=wordarc._LiveOpener) as opener_cls:
         controller.start()
-        opener.assert_called_once()
+        opener.assert_called_once_with(
+            ["k1", "k2"], "smart", model="",
+            language="tr", prompt="WordArc, Supabase")
     assert controller.live_session is session
     controller.live_streamer.start.assert_called_once_with("", 300)
     controller.live_timer.start.assert_called_once_with(200)
