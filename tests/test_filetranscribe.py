@@ -1,8 +1,48 @@
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 from unittest import mock
+import wave
 import api
 import config as cfg
 import filetranscribe
+
+
+class TestConvertToWav(unittest.TestCase):
+    def test_ffmpeg_converts_a_unicode_filename(self):
+        try:
+            filetranscribe.ffmpeg_path.ffmpeg()
+        except FileNotFoundError:
+            self.skipTest("FFmpeg is not available")
+
+        with tempfile.TemporaryDirectory() as workdir:
+            source = Path(workdir) / "Görüşme kaydı.wav"
+            with wave.open(str(source), "wb") as wav:
+                wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+                wav.writeframes(b"\0" * 1600)
+
+            with wave.open(filetranscribe._to_wav(str(source), workdir), "rb") as wav:
+                self.assertEqual((wav.getnchannels(), wav.getsampwidth(), wav.getframerate()),
+                                 (1, 2, 16000))
+                self.assertEqual(wav.getnframes(), 1600)
+
+    def test_ffmpeg_reports_unicode_and_replaces_invalid_diagnostic_bytes(self):
+        diagnostic = "Kayıt okunamadı".encode("utf-8") + b"\xff"
+        child = [sys.executable, "-c",
+                 f"import sys; sys.stderr.buffer.write({diagnostic!r}); sys.exit(1)"]
+        run_child = subprocess.run
+
+        def fake_ffmpeg(_command, **kwargs):
+            return run_child(child, **kwargs)
+
+        with tempfile.TemporaryDirectory() as workdir, \
+             mock.patch.object(filetranscribe.ffmpeg_path, "ffmpeg", return_value="ffmpeg"), \
+             mock.patch.object(subprocess, "run", side_effect=fake_ffmpeg):
+            with self.assertRaisesRegex(api.ApiError, "Kayıt okunamadı\ufffd"):
+                filetranscribe._to_wav("Kayıt.mp4", workdir)
+
 
 class TestTimestamps(unittest.TestCase):
     def test_format_timestamp_under_hour(self):

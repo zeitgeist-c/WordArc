@@ -1,7 +1,7 @@
 -r requirements-lock.txt
-pytest==9.1.1
+pytest==9.2.0
 PyInstaller==6.22.3
-pyinstaller-hooks-contrib==2026.9
+pyinstaller-hooks-contrib==2026.11
 pip-audit==2.10.1
 cyclonedx-bom==7.6.0
 Pillow==13.0.0

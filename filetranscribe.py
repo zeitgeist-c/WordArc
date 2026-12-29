@@ -382,7 +382,8 @@ def _to_wav(path, workdir):
         res = subprocess.run(
             [ffmpeg_path.ffmpeg(), "-nostdin", "-y", "-i", path, "-vn",
              "-ac", "1", "-ar", str(RATE), "-c:a", "pcm_s16le", out],
-            capture_output=True, text=True, timeout=900,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=900,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except FileNotFoundError:
         raise api.ApiError(t("ffmpeg not found. Install it to transcribe files."))

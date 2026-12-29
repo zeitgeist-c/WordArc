@@ -59,12 +59,17 @@ def test_translation_reuses_corner_and_only_copies_on_click(controller, source):
         assert card.geometry().bottomRight() == corner
         assert card.body.toPlainText() == value
         assert card.body.verticalScrollBar().maximum() > 0
-        assert not card.timer.isActive()
+        assert card.timeout == 12000 and card.timer.isActive()
+        assert card.dismiss_button.width() == card.dismiss_button.height() == 24
+        assert card.countdown_bar.isVisible()
         copy = button(card, "Copy")
         close = button(card, "Close")
+        assert copy.objectName() == "primaryAction"
         assert close.x() < copy.x()
         assert close.height() == copy.height() == 34
-        assert copy.geometry().top() >= card.body.geometry().bottom()
+        copy_top = copy.mapTo(card, copy.rect().topLeft()).y()
+        body_bottom = card.body.mapTo(card, card.body.rect().bottomLeft()).y()
+        assert copy_top >= body_bottom
         clipboard.assert_not_called()
         copy.click()
         clipboard.return_value.setText.assert_called_once_with(value)
@@ -430,3 +435,133 @@ def test_card_download_checks_file_before_setup(controller, tmp_path):
         assert dest.read_bytes() == data
         setup.assert_called_once_with(dest, version="9.9.9", sha256=hashlib.sha256(data).hexdigest())
         quit_app.assert_called_once()
+
+
+def test_overflow_pill_caps_visible_cards_at_two(controller):
+    c = controller
+    c1 = c.tray.notify("One", "first")
+    c2 = c.tray.notify("Two", "second")
+    c3 = c.tray.notify("Three", "third")
+    c4 = c.tray.notify("Four", "fourth")
+    QApplication.processEvents()
+    visible = [card for card in c.tray.cards if card.isVisible()]
+    assert visible == [c3, c4]
+    assert not c1.isVisible() and not c2.isVisible()
+    assert not c3.geometry().intersects(c4.geometry())
+    assert c.tray._pill is not None and c.tray._pill.isVisible()
+    assert "2" in c.tray._pill.label.text()
+    c4.close()
+    QApplication.processEvents()
+    visible = [card for card in c.tray.cards if card.isVisible()]
+    assert visible == [c2, c3]
+    assert "1" in c.tray._pill.label.text()
+    c.tray._pill.close_all.click()
+    QApplication.processEvents()
+    assert not c.tray.cards
+    assert not c.tray._pill.isVisible()
+
+
+def test_dismiss_button_is_borderless_circular_and_hover_pauses_countdown(controller):
+    from PyQt6.QtCore import QPointF
+    from PyQt6.QtGui import QEnterEvent
+    from PyQt6.QtCore import QEvent
+    c = controller
+    card = c.tray.notify("Translation", "400 Metre Kazdım!", timeout=12000)
+    QApplication.processEvents()
+    assert card.dismiss_button.objectName() == "dismiss"
+    assert card.dismiss_button.width() == card.dismiss_button.height() == 24
+    assert "border: none;" in card.styleSheet()
+    assert "border-radius: 12px;" in card.styleSheet()
+    assert card.timer.isActive()
+    assert card.countdown_bar.isVisible()
+    card.enterEvent(QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10)))
+    assert not card.timer.isActive()
+    card.leaveEvent(QEvent(QEvent.Type.Leave))
+    assert card.timer.isActive()
+
+
+def test_notice_bars_stay_inside_card_with_wordarc_theme(controller):
+    from PyQt6.QtCore import QRect
+    from theme import palette, stylesheet
+
+    card = controller.tray.notify("WordArc", "One line", timeout=12000, progress=50)
+    # Apply the application and notice styles to this widget only.
+    card.setStyleSheet(stylesheet(palette()) + card.styleSheet())
+    QApplication.processEvents()
+    for bar, height in [(card.progress, 6), (card.countdown_bar, 3)]:
+        assert bar.isVisible()
+        assert bar.height() == height
+        bounds = QRect(bar.mapTo(card.frame, bar.rect().topLeft()), bar.size())
+        assert card.frame.contentsRect().contains(bounds)
+
+
+def test_refresh_body_refits_multiline_update_card(controller):
+    c = controller
+    card = offer(c)
+    initial_h = card.height()
+    card.refresh_body("line 1\nline 2\nline 3\nline 4\nline 5")
+    QApplication.processEvents()
+    assert card.height() > initial_h
+    assert card.body.verticalScrollBar().maximum() == 0
+
+
+def test_audio_recorder_cancel_accepts_wait_and_pause_epoch(tmp_path):
+    from audio_recorder import AudioRecorder
+    rec = AudioRecorder()
+    rec._paused = False
+    rec._pause_epoch = 0
+    rec._mic_stream = object()
+    rec.pause()
+    assert rec._paused is True and rec._pause_epoch == 1
+    rec._enqueue("m", b"\x00\x00", 0.1)
+    assert rec._q.qsize() == 1
+    rec.cancel(wait=True)
+    assert rec.wait_for_stop(timeout=1.0)
+
+
+def test_update_protocol_handles_installer_poll_oserror(tmp_path):
+    import update_protocol as proto
+
+    class BoomHost:
+        def launch_setup(self, job, folder):
+            (folder / "installer.ready").write_text("ok", encoding="utf-8")
+            return self
+
+        def poll(self):
+            if self._called:
+                raise OSError("access denied")
+            self._called = True
+            return None
+
+        def old_running(self, job):
+            return False
+
+        def wait(self, timeout):
+            raise RuntimeError("boom")
+
+        def recover(self, job, folder):
+            return False
+
+        def report_failure(self, msg, folder, recovered):
+            pass
+
+        def close(self):
+            pass
+
+    host = BoomHost()
+    host._called = False
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    setup = downloads / "WordArc-1.0.0.exe"
+    setup.write_bytes(b"bin")
+    folder = tmp_path / "sessions" / ("a" * 32)
+    folder.mkdir(parents=True)
+    job = dict(
+        schema=1, id=folder.name, version="1.0.0",
+        setup=str(setup), sha256=proto.digest(setup),
+        old_pid=1234, old_exe=str(tmp_path / "WordArc.exe"),
+        new_exe=str(proto.install_directory() / "WordArc.exe"),
+    )
+    assert proto.run_transaction(job, folder, host, sleep=lambda _: None) is False
+    state = proto.read_state(folder)
+    assert state["stage"] == "failed"

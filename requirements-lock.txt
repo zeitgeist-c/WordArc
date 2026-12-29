@@ -1,7 +1,7 @@
 # Known-working Windows runtime set. Regenerate deliberately after tests.
-PyQt6==6.12.0
-PyQt6-Qt6==6.12.0
-PyQt6-sip==13.13.0
+PyQt6==6.12.2
+PyQt6-Qt6==6.12.1
+PyQt6-sip==13.13.2
 sounddevice==0.5.6
 SoundCard==0.4.6
 numpy==1.26.4
@@ -10,29 +10,29 @@ pycparser==3.12
 # Local speech-to-text stack (localspeech.REQUIRED_PACKAGES + load-time deps).
 # Missing these left pip-audit and sbom.json blind to the bundled STT engine.
 faster-whisper==1.2.1
-ctranslate2==4.8.4
-onnxruntime==1.31.1
+ctranslate2==4.9.5
+onnxruntime==1.32.0
 tokenizers==0.23.3
 huggingface_hub==1.33.0
-av==18.1.0
+av==18.1.1
 
 # Primary OCR for the screenshot editor (ocr.py): RapidOCR stack. onnxruntime
 # is pinned above (shared with local speech). requests rides in as rapidocr's
 # model-download path, even though shipped models never download at runtime.
-rapidocr==3.10.0
+rapidocr==3.10.1
 # Right-to-left rendering for the screenshot-translate flow's Arabic engine
 # (rapidocr[rtl]); without it Arabic recognition is skipped, not failed.
-python-bidi==0.6.12
+python-bidi==0.7.0
 opencv-python-headless==4.11.0.86
 pyclipper==1.4.0
 shapely==2.2.0
 omegaconf==2.4.0
 colorlog==6.12.0
 requests==2.34.2
-certifi==2026.10.23
-charset-normalizer==3.5.2
-idna==3.20
-urllib3==2.8.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+urllib3==2.8.1
 pillow==13.0.0
 # Lossless JPEG XL screenshots (screenshot_capture._write_jxl): the codec
 # ships its own libjxl DLLs, so the frozen app needs no OS extension.
@@ -40,8 +40,8 @@ pillow-jxl-plugin==1.3.8
 # Text-selection toolbar (selection_bar.py): UI Automation TextPattern reads
 # through plain ctypes, so the frozen app needs no extra system component.
 uiautomation==2.0.29
-pyyaml==6.0.3
-tqdm==4.70.1
+pyyaml==6.0.5
+tqdm==4.70.2
 six==1.17.0
 
 # Windows OCR fallback for the screenshot editor (ocr.py); the recogniser

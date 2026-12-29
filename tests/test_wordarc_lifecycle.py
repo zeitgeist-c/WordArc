@@ -535,6 +535,63 @@ def test_open_settings_puts_the_window_back_where_it_was_before_showing():
     window.show.assert_called_once_with()
 
 
+@pytest.mark.parametrize("window_state", ["open", "closed", "destroyed", "replaced"])
+def test_update_scroll_only_runs_in_the_live_settings_window(window_state):
+    from PyQt6 import sip
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtWidgets import QApplication, QLabel, QScrollArea, QVBoxLayout, QWidget
+
+    app = QApplication.instance() or QApplication([])
+    calls = []
+
+    class UpdateScrollArea(QScrollArea):
+        def ensureWidgetVisible(self, child, xmargin, ymargin):
+            calls.append(child)
+            if not sip.isdeleted(self):
+                super().ensureWidgetVisible(child, xmargin, ymargin)
+
+    controller = _controller(True)
+    window = QWidget()
+    window.navigate_to = mock.Mock()
+    layout = QVBoxLayout(window)
+    scroll = UpdateScrollArea(window)
+    layout.addWidget(scroll)
+    content = QWidget()
+    content.resize(280, 900)
+    scroll.setWidget(content)
+    window.update_status = QLabel("Running version", content)
+    window.update_status.move(10, 820)
+    window.resize(340, 240)
+    controller.settings_window = window
+    controller._updates_possible = lambda: True
+    controller.open_settings = window.show
+
+    try:
+        controller._open_updates()
+        window.navigate_to.assert_called_once_with("application")
+        assert scroll.verticalScrollBar().value() == 0
+        if window_state == "closed":
+            window.close()
+        elif window_state == "destroyed":
+            window.deleteLater()
+            app.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+            assert sip.isdeleted(window)
+        elif window_state == "replaced":
+            controller.settings_window = object()
+        app.processEvents()
+
+        if window_state == "open":
+            assert calls == [window.update_status]
+            assert scroll.verticalScrollBar().value() > 0
+        else:
+            assert not calls
+    finally:
+        if not sip.isdeleted(window):
+            window.close()
+            window.deleteLater()
+            app.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+
+
 def test_restart_args_drop_one_shot_commands_and_mark_the_child():
     assert wordarc._restart_args(["wordarc.py", "toggle"]) == ["--restarted"]
     assert wordarc._restart_args(["wordarc.py", "restart"]) == ["--restarted"]

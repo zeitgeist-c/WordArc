@@ -109,7 +109,8 @@ def transcode_wav(wav_path: str, target_path: str, output_format: str,
         proc = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=300,
             creationflags=creationflags,
         )
@@ -146,6 +147,7 @@ class AudioRecorder(QObject):
         self._stop_complete = threading.Event()
         self._stop_complete.set()
         self._paused = False
+        self._pause_epoch = 0
         self._cancelled = False
         self._error_reported = False
         self._error_lock = threading.Lock()
@@ -213,6 +215,7 @@ class AudioRecorder(QObject):
         self._temp_wav_path = temp_wav
         self._frames = 0
         self._paused = False
+        self._pause_epoch = 0
         self._cancelled = False
         self._error_reported = False
         self._stopped_evt.clear()
@@ -305,6 +308,7 @@ class AudioRecorder(QObject):
             return
         self._elapsed_base += max(0.0, time.monotonic() - self._segment_started)
         self._paused = True
+        self._pause_epoch += 1
         self.paused_changed.emit(True)
 
     def resume(self) -> None:
@@ -350,7 +354,7 @@ class AudioRecorder(QObject):
 
     def _enqueue(self, channel: str, data: bytes, peak: float) -> None:
         try:
-            self._q.put_nowait((channel, data, peak))
+            self._q.put_nowait((channel, data, peak, self._pause_epoch))
         except queue.Full:
             self._report_error()
 
@@ -370,10 +374,12 @@ class AudioRecorder(QObject):
             while not self._stopped_evt.is_set() or not self._q.empty():
                 draining = self._stopped_evt.is_set()
                 try:
-                    which, b, peak = self._q.get_nowait() if draining else self._q.get(timeout=0.1)
+                    which, b, peak, epoch = self._q.get_nowait() if draining else self._q.get(timeout=0.1)
                 except queue.Empty:
                     if draining:
                         break
+                    continue
+                if epoch != self._pause_epoch and self._paused:
                     continue
                 if which == "m":
                     pending_m += b
@@ -429,9 +435,9 @@ class AudioRecorder(QObject):
             except OSError:
                 pass
 
-    def cancel(self) -> None:
+    def cancel(self, *, wait: bool = False) -> None:
         self._cancelled = True
-        self.stop()
+        self.stop(wait=wait)
 
     def stop(self, *, wait: bool = False) -> None:
         if self._stopped_evt.is_set():

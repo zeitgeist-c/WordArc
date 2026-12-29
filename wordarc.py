@@ -890,7 +890,7 @@ class WordArc:
                              if key == "image" else t("Could not read the selection."),
                              key=key, timeout=5000, warning=True)
             return
-        self.tray.notify(title, text, key=key, actions=[
+        self.tray.notify(title, text, key=key, timeout=12000, actions=[
             (t("Close"), lambda: None),
             (t("Copy"), lambda: QApplication.clipboard().setText(text)),
         ])
@@ -1648,7 +1648,7 @@ class WordArc:
         first_line = message.strip().splitlines()[0]
         overlay.show_error(first_line)
         if len(message) > len(first_line):
-            self.tray.showMessage("WordArc", message, QSystemTrayIcon.MessageIcon.Warning, 8000)
+            self.tray.showMessage(BRAND.name, message, QSystemTrayIcon.MessageIcon.Warning, 8000)
 
     # ---- settings ---------------------------------------------------------
 
@@ -2099,17 +2099,29 @@ class WordArc:
             QDesktopServices.openUrl(QUrl(f"https://github.com/{RELEASE_REPO}/releases/latest"))
             return
         self.open_settings()
-        self.settings_window.navigate_to("application")
+        window = self.settings_window
+        window.navigate_to("application")
         info = getattr(self, "_available_update", None)
         if info is not None:
-            self.settings_window.show_update_available(info)
+            window.show_update_available(info)
         from PyQt6.QtWidgets import QScrollArea
-        target = self.settings_window.update_status
-        parent = target.parentWidget()
-        while parent and not isinstance(parent, QScrollArea):
-            parent = parent.parentWidget()
-        if parent:
-            QTimer.singleShot(0, lambda: parent.ensureWidgetVisible(target, 20, 80))
+        target = window.update_status
+        scroll = target.parentWidget()
+        while scroll is not None and not isinstance(scroll, QScrollArea):
+            scroll = scroll.parentWidget()
+        if scroll is None:
+            return
+        # Let navigation lay out the page first. The timer dies with the label.
+        timer = QTimer(target)
+        timer.setSingleShot(True)
+
+        def reveal_update_status():
+            if self.settings_window is window and target.isVisible():
+                scroll.ensureWidgetVisible(target, 20, 80)
+
+        timer.timeout.connect(reveal_update_status)
+        timer.timeout.connect(timer.deleteLater)
+        timer.start(0)
 
     def _update_check(self):
         if cfg.PORTABLE_ROOT is not None:
@@ -2268,9 +2280,13 @@ class WordArc:
         card = self.tray.pending.get("update")
         if card is not None:
             if total and done == total:
-                card.body.setPlainText(t("Verifying the download…"))
+                text = t("Verifying the download…")
             else:
-                card.body.setPlainText(self._download_text(done, total))
+                text = self._download_text(done, total)
+            if hasattr(card, "refresh_body"):
+                card.refresh_body(text)
+            else:
+                card.body.setPlainText(text)
             card.progress.setValue(min(100, int(done * 100 / total)) if total else 0)
         if self.settings_window is not None:
             self.settings_window.show_update_progress(done, total)
@@ -2626,6 +2642,8 @@ class WordArc:
             self.meeting_ticker.stop()
             self.meeting_recorder.stop(wait=True)
         self.overlay.dismiss()
+        if hasattr(self.tray, "close_all"):
+            self.tray.close_all()
         self.tray.hide()
 
 

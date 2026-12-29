@@ -190,7 +190,8 @@ def export_gif(
     try:
         cmd = [exe, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-vf", vf, tmp_out]
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=300, creationflags=creationflags
+            cmd, capture_output=True, encoding="utf-8", errors="replace",
+            timeout=300, creationflags=creationflags,
         )
         if proc.returncode != 0 or not os.path.isfile(tmp_out) or os.path.getsize(tmp_out) == 0:
             raise OSError((proc.stderr or proc.stdout or f"ffmpeg exited {proc.returncode}").strip())
@@ -226,7 +227,8 @@ def compress_video(
             tmp_out,
         ]
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=600, creationflags=creationflags
+            cmd, capture_output=True, encoding="utf-8", errors="replace",
+            timeout=600, creationflags=creationflags,
         )
         if proc.returncode != 0 or not os.path.isfile(tmp_out) or os.path.getsize(tmp_out) == 0:
             raise OSError((proc.stderr or proc.stdout or f"ffmpeg exited {proc.returncode}").strip())

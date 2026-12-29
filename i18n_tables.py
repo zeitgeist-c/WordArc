@@ -5,6 +5,9 @@ Bölümler eski parça düzenini korur (DE1..DE7 gibi); i18n.py bunları _merge 
 
 # --- Almanca ---
 DE1 = {
+"Close all": "Alle schließen",
+"+{count} more": "+{count} weitere",
+"Closes in {seconds} s": "Schließt in {seconds} s",
 "Preparing installation. Approve the Windows permission request; this window stays open until setup is ready.": "Installation wird vorbereitet. Bestätigen Sie die Windows-Berechtigungsanfrage; dieses Fenster bleibt offen, bis das Setup bereit ist.",
 "not_checked": "Nicht geprüft",
 "Could not save settings": "Einstellungen konnten nicht gespeichert werden",
@@ -849,6 +852,9 @@ DE7 = {
 
 # --- İspanyolca ---
 ES1 = {
+"Close all": "Cerrar todo",
+"+{count} more": "+{count} más",
+"Closes in {seconds} s": "Se cierra en {seconds} s",
 "Preparing installation. Approve the Windows permission request; this window stays open until setup is ready.": "Preparando la instalación. Apruebe la solicitud de permiso de Windows; esta ventana permanece abierta hasta que la instalación esté lista.",
 "not_checked": "No comprobado",
 "Could not save settings": "No se pudo guardar la configuración",
@@ -1688,6 +1694,9 @@ ES7 = {
 
 # --- Fransızca ---
 FR1 = {
+"Close all": "Tout fermer",
+"+{count} more": "+{count} de plus",
+"Closes in {seconds} s": "Ferme dans {seconds} s",
 "Preparing installation. Approve the Windows permission request; this window stays open until setup is ready.": "Préparation de l'installation. Approuvez la demande d'autorisation Windows ; cette fenêtre reste ouverte jusqu'à ce que l'installation soit prête.",
 "not_checked": "Non vérifié",
 "Could not save settings": "Impossible d'enregistrer les paramètres",
@@ -2527,6 +2536,9 @@ FR7 = {
 
 # --- İtalyanca ---
 IT1 = {
+"Close all": "Chiudi tutto",
+"+{count} more": "+{count} altre",
+"Closes in {seconds} s": "Si chiude tra {seconds} s",
 "Preparing installation. Approve the Windows permission request; this window stays open until setup is ready.": "Preparazione dell'installazione. Approva la richiesta di autorizzazione di Windows; questa finestra resta aperta finché il setup è pronto.",
 "not_checked": "Non verificato",
 "Could not save settings": "Impossibile salvare le impostazioni",
@@ -3365,6 +3377,9 @@ IT7 = {
 
 # --- Brezilya Portekizcesi ---
 PB1 = {
+"Close all": "Fechar tudo",
+"+{count} more": "+{count} mais",
+"Closes in {seconds} s": "Fecha em {seconds} s",
 "Preparing installation. Approve the Windows permission request; this window stays open until setup is ready.": "Preparando a instalação. Aprove a solicitação de permissão do Windows; esta janela fica aberta até o setup estar pronto.",
 "not_checked": "Não verificado",
 "Could not save settings": "Não foi possível salvar as configurações",
@@ -4203,6 +4218,9 @@ PB7 = {
 
 # --- Rusça ---
 RU1 = {
+"Close all": "Закрыть все",
+"+{count} more": "+{count} ещё",
+"Closes in {seconds} s": "Закроется через {seconds} с",
 "Preparing installation. Approve the Windows permission request; this window stays open until setup is ready.": "Подготовка к установке. Подтвердите запрос разрешения Windows; это окно остаётся открытым, пока setup не будет готов.",
 "not_checked": "Не проверено",
 "Could not save settings": "Не удалось сохранить настройки",
@@ -5042,6 +5060,9 @@ RU7 = {
 
 # --- Lehçe ---
 PL1 = {
+"Close all": "Zamknij wszystkie",
+"+{count} more": "+{count} więcej",
+"Closes in {seconds} s": "Zamknie się za {seconds} s",
 "Preparing installation. Approve the Windows permission request; this window stays open until setup is ready.": "Przygotowanie instalacji. Zatwierdź żądanie uprawnień Windows; to okno pozostaje otwarte do czasu gotowości instalatora.",
 "not_checked": "Niesprawdzone",
 "Could not save settings": "Nie można zapisać ustawień",
@@ -5881,6 +5902,9 @@ PL7 = {
 
 # --- Felemenkçe ---
 NL1 = {
+"Close all": "Alles sluiten",
+"+{count} more": "+{count} meer",
+"Closes in {seconds} s": "Sluit over {seconds} s",
 "Preparing installation. Approve the Windows permission request; this window stays open until setup is ready.": "Installatie voorbereiden. Keur het Windows-machtigingsverzoek goed; dit venster blijft open tot de setup klaar is.",
 "not_checked": "Niet gecontroleerd",
 "Could not save settings": "Instellingen konden niet worden opgeslagen",
@@ -6720,6 +6744,9 @@ NL7 = {
 
 # --- Basitleştirilmiş Çince ---
 ZH1 = {
+"Close all": "全部关闭",
+"+{count} more": "还有 {count} 条",
+"Closes in {seconds} s": "{seconds} 秒后关闭",
 "Preparing installation. Approve the Windows permission request; this window stays open until setup is ready.": "正在准备安装。请批准 Windows 权限请求；此窗口将保持打开，直到安装程序就绪。",
 "not_checked": "未检查",
 "Could not save settings": "无法保存设置",
@@ -7555,6 +7582,9 @@ ZH7 = {
 
 # --- Japonca ---
 JA1 = {
+"Close all": "すべて閉じる",
+"+{count} more": "ほか {count} 件",
+"Closes in {seconds} s": "{seconds} 秒後に閉じます",
 "Preparing installation. Approve the Windows permission request; this window stays open until setup is ready.": "インストールを準備しています。Windows の許可要求を承認してください。セットアップの準備ができるまでこのウィンドウは開いたままです。",
 "not_checked": "未確認",
 "Could not save settings": "設定を保存できませんでした",
@@ -8390,6 +8420,9 @@ JA7 = {
 
 # --- Korece ---
 KO1 = {
+"Close all": "모두 닫기",
+"+{count} more": "+{count}개 더",
+"Closes in {seconds} s": "{seconds}초 후 닫힘",
 "Preparing installation. Approve the Windows permission request; this window stays open until setup is ready.": "설치를 준비하고 있습니다. Windows 권한 요청을 승인하세요. 설치 프로그램이 준비될 때까지 이 창은 열린 상태로 유지됩니다.",
 "not_checked": "확인 안 됨",
 "Could not save settings": "설정을 저장할 수 없습니다",

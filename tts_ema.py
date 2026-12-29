@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import subprocess
 import tempfile
@@ -391,7 +392,9 @@ def save_compressed(audio, path, fmt="opus"):
                     "mp3": ["-c:a", "libmp3lame", "-b:a", "128k"]}[fmt]
             wav = save_wav(audio, Path(tmp) / "input.wav")
             cmd = [str(ffmpeg_path.ffmpeg()), "-y", "-i", str(wav), *args, str(output)]
-            proc = subprocess.run(cmd, capture_output=True, text=True)
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace",
+                                  timeout=300, creationflags=creationflags)
             if proc.returncode != 0 or not output.is_file() or not output.stat().st_size:
                 errors = proc.stderr.strip().splitlines()
                 raise RuntimeError(t("Audio export failed: {error}",

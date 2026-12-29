@@ -217,30 +217,46 @@ def build_ffmpeg_commands(
 
 
 def _stop_ffmpeg_process(proc: subprocess.Popen, timeout: float = 6.0) -> None:
-    if proc is None or proc.poll() is not None:
+    if proc is None:
         return
     try:
-        if proc.stdin is not None:
-            proc.stdin.write(b"q\n")
-            proc.stdin.flush()
-    except Exception:
-        pass
-    try:
-        proc.wait(timeout=timeout)
-        return
-    except Exception:
-        pass
-    try:
-        proc.terminate()
-        proc.wait(timeout=2.0)
-        return
-    except Exception:
-        pass
-    try:
-        proc.kill()
-        proc.wait(timeout=1.0)
-    except Exception:
-        pass
+        if proc.poll() is None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.write(b"q\n")
+                    proc.stdin.flush()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=timeout)
+            except Exception:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
+    finally:
+        for stream_name in ("stdin", "stdout", "stderr"):
+            stream = getattr(proc, stream_name, None)
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+        stderr_file = getattr(proc, "_wordarc_stderr", None)
+        if stderr_file is not None:
+            try:
+                stderr_file.close()
+            except Exception:
+                pass
+            try:
+                delattr(proc, "_wordarc_stderr")
+            except Exception:
+                pass
 
 
 def _finalize_stream(
@@ -269,7 +285,8 @@ def _finalize_stream(
         proc = subprocess.run(
             [exe, "-y", "-hide_banner", "-loglevel", "error",
              "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", merged_video],
-            capture_output=True, text=True, timeout=300, creationflags=creationflags,
+            capture_output=True, encoding="utf-8", errors="replace",
+            timeout=300, creationflags=creationflags,
         )
         if proc.returncode != 0 or not os.path.isfile(merged_video):
             raise OSError((proc.stderr or proc.stdout or f"concat exited {proc.returncode}").strip())
@@ -283,7 +300,10 @@ def _finalize_stream(
             # Pad shorter audio so the video sets the final duration.
             "-af", "apad", "-shortest", muxed,
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, creationflags=creationflags)
+        proc = subprocess.run(
+            cmd, capture_output=True, encoding="utf-8", errors="replace",
+            timeout=300, creationflags=creationflags,
+        )
         if proc.returncode != 0 or not os.path.isfile(muxed) or not os.path.getsize(muxed):
             raise OSError((proc.stderr or proc.stdout or t("Screen recording stopped unexpectedly.")).strip())
         return audio_recorder.publish_recording(muxed, dest_path)
@@ -344,8 +364,17 @@ class ScreenRecorder(QObject):
             for proc in list(self._procs):
                 if proc.poll() is not None:
                     err = ""
+                    stderr_file = getattr(proc, "_wordarc_stderr", None)
                     try:
-                        err = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
+                        if stderr_file is not None and callable(getattr(stderr_file, "seek", None)) and not isinstance(stderr_file, type(lambda: None)):
+                            try:
+                                stderr_file.flush()
+                                stderr_file.seek(0)
+                                err = stderr_file.read().decode("utf-8", "replace").strip()[-2000:]
+                            except TypeError:
+                                err = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
+                        elif proc.stderr:
+                            err = proc.stderr.read().decode("utf-8", "replace").strip()
                     except Exception:
                         pass
                     self._begin_finalize(err or t("Screen recording stopped unexpectedly."))
@@ -486,6 +515,7 @@ class ScreenRecorder(QObject):
         if not self._launch_segment():
             if self._audio_rec is not None:
                 self._audio_rec.cancel()
+                self._audio_rec.wait_for_stop(timeout=2.0)
                 self._audio_rec = None
             self._cleanup_workdir()
             return False
@@ -528,20 +558,33 @@ class ScreenRecorder(QObject):
         )
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         procs: list[subprocess.Popen] = []
-        try:
-            for cmd in cmds:
+
+        def _spawn(cmd):
+            err_log = tempfile.TemporaryFile()
+            try:
                 proc = subprocess.Popen(
                     cmd,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
+                    stderr=err_log,
                     creationflags=creationflags,
                 )
-                procs.append(proc)
+            except Exception:
+                err_log.close()
+                raise
+            proc._wordarc_stderr = err_log
+            return proc
+
+        try:
+            for cmd in cmds:
+                procs.append(_spawn(cmd))
             if try_dda and procs:
                 time.sleep(0.25)
                 if procs[0].poll() is not None and procs[0].returncode != 0:
                     _log.info("ddagrab exited early; falling back to gdigrab")
+                    for old_proc in procs:
+                        _stop_ffmpeg_process(old_proc, timeout=1.0)
+                    procs = []
                     cmds = build_ffmpeg_commands(
                         p["exe"], p["mode"], seg_outputs,
                         fps=p["fps"], output_format=fmt, draw_cursor=p["draw_cursor"],
@@ -549,13 +592,8 @@ class ScreenRecorder(QObject):
                         dual_layout=p["dual_layout"], dual_indices=p["dual_indices"],
                         hwnd=p["hwnd"], region_rect=p["region_rect"], use_ddagrab=False,
                     )
-                    procs = [
-                        subprocess.Popen(
-                            cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.PIPE, creationflags=creationflags,
-                        )
-                        for cmd in cmds
-                    ]
+                    for cmd in cmds:
+                        procs.append(_spawn(cmd))
         except Exception as exc:
             for proc in procs:
                 _stop_ffmpeg_process(proc, timeout=1.0)
@@ -609,6 +647,7 @@ class ScreenRecorder(QObject):
             _stop_ffmpeg_process(proc, timeout=2.0)
         if self._audio_rec is not None:
             self._audio_rec.cancel()
+            self._audio_rec.wait_for_stop(timeout=2.0)
             self._audio_rec = None
         self._cleanup_workdir()
         self._set_state("idle")

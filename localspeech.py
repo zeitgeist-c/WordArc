@@ -101,8 +101,8 @@ def cuda_driver_present():
     """True when the Nvidia driver answers (nvidia-smi runs)."""
     try:
         import subprocess
-        subprocess.run(["nvidia-smi", "-L"], capture_output=True,
-                       timeout=15, check=True)
+        subprocess.run(["nvidia-smi", "-L"], capture_output=True, timeout=15, check=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except Exception:
         return False
     return True

@@ -196,7 +196,13 @@ def run_transaction(job, folder, host, *, sleep=time.sleep, clock=time.monotonic
         return True
     except Exception as exc:
         # Do not start a second application while an installer may still write.
-        recovered = host.recover(job, folder) if old_closed and installer.poll() is not None else False
+        installer_exited = False
+        if old_closed and installer is not None:
+            try:
+                installer_exited = installer.poll() is not None
+            except OSError:
+                installer_exited = False
+        recovered = host.recover(job, folder) if installer_exited else False
         message = str(exc)
         write_state(folder, "failed", error=message, previous_restarted=recovered, log=str(folder / "setup.log"))
         if old_closed:

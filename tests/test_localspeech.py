@@ -515,6 +515,16 @@ class TestEngineDevice(unittest.TestCase):
 
 
 class TestPrerequisites(unittest.TestCase):
+    def test_driver_probe_runs_without_a_windows_console(self):
+        import subprocess
+
+        with mock.patch.object(subprocess, "run") as run:
+            self.assertTrue(localspeech.cuda_driver_present())
+        run.assert_called_once_with(
+            ["nvidia-smi", "-L"], capture_output=True, timeout=15, check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
     def test_missing_packages_lists_what_cannot_be_imported(self):
         def fake_spec(name):
             return None if name == "ctranslate2" else object()
