@@ -1303,9 +1303,13 @@ class TestSettingsSmoke(unittest.TestCase):
         self.wait_local_inspection()
         for index in range(window.local_stt_model.count()):
             name = window.local_stt_model.itemData(index)
-            shown = localspeech.human_size(localspeech.state(name).expected)
             window.local_stt_model.setCurrentIndex(index)
             self.app.processEvents()
+            if localspeech.is_builtin(name):
+                self.assertIn(t(localspeech.MODEL_NOTES[name]), window.local_stt_model.itemText(index), name)
+                self.assertIn(localspeech.human_size(localspeech.state(name).size), window.local_status.text(), name)
+                continue
+            shown = localspeech.human_size(localspeech.state(name).expected)
             self.assertIn(shown, window.local_stt_model.itemText(index), name)
             # The line under the box is about the model that is selected, so it
             # has to quote the same figure that model carries in the list.
@@ -1316,14 +1320,14 @@ class TestSettingsSmoke(unittest.TestCase):
         window.transcribe_engine.setCurrentIndex(
             window.transcribe_engine.findData("local"))
         window.local_stt_model.setCurrentIndex(
-            window.local_stt_model.findData("small"))
+            window.local_stt_model.findData("tinyasr-tr"))
         with mock.patch.object(settings_ui.startup, "set_enabled"):
             window._save()
         self.assertEqual(window.conf["transcribe_engine"], "local")
-        self.assertEqual(window.conf["local_stt_model"], "small")
+        self.assertEqual(window.conf["local_stt_model"], "tinyasr-tr")
         window._load()
         self.assertEqual(window.transcribe_engine.currentData(), "local")
-        self.assertEqual(window.local_stt_model.currentData(), "small")
+        self.assertEqual(window.local_stt_model.currentData(), "tinyasr-tr")
 
     def test_the_device_box_offers_four_choices_and_survives_a_save(self):
         window = self.window
@@ -1351,15 +1355,31 @@ class TestSettingsSmoke(unittest.TestCase):
 
     def test_the_local_box_names_every_model_and_its_cost(self):
         window = self.window
-        self.assertEqual(window.local_stt_model.count(), 3)
-        # Each row carries the model's name and what that size costs, so the
-        # box answers "which one should I take" without a second look.
+        self.assertEqual(window.local_stt_model.count(), 2)
+        # Default stays Whisper large-v3-turbo; TinyASR is selectable as offline Turkish backup.
+        self.assertEqual(window.local_stt_model.currentData(), "large-v3-turbo")
         for index, name in enumerate(localspeech.model_names()):
             text = window.local_stt_model.itemText(index)
-            note = t(localspeech.MODEL_NOTES[name])
-            self.assertIn(f"Whisper {name}", text)
-            self.assertIn(note, text)
+            label, note = localspeech.model_label(name)
+            self.assertIn(label, text)
+            self.assertIn(t(note), text)
             self.assertEqual(window.local_stt_model.itemData(index), name)
+        tiny_index = window.local_stt_model.findData("tinyasr-tr")
+        self.assertGreaterEqual(tiny_index, 0)
+        window.navigate_to("settings")
+        window.transcribe_engine.setCurrentIndex(
+            window.transcribe_engine.findData("local"))
+        window.local_stt_model.setCurrentIndex(tiny_index)
+        self.assertFalse(window.local_language_note.isHidden())
+        self.assertTrue(window.local_download_button.isHidden())
+        self.assertTrue(window.local_remove_button.isHidden())
+        self.assertTrue(window.device_row.isHidden())
+        self.assertIn("TinyASR", window._engine_summary())
+        window.local_stt_model.setCurrentIndex(
+            window.local_stt_model.findData("large-v3-turbo"))
+        self.assertTrue(window.local_language_note.isHidden())
+        self.assertFalse(window.local_download_button.isHidden())
+        self.assertFalse(window.device_row.isHidden())
 
     def test_saving_a_new_language_rebuilds_the_window(self):
         """The box on the Settings tab does what the header button does.

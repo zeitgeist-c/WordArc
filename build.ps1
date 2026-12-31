@@ -72,6 +72,7 @@ if (Test-Path -LiteralPath $PyInstallerWork) {
 
 Invoke-Gate { & $Python (Join-Path $PSScriptRoot "tools\build_brand_assets.py") } "Brand asset generation failed."
 Invoke-Gate { & $Python (Join-Path $PSScriptRoot "tools\fetch_ema_models.py") } "TTS model vendoring failed."
+Invoke-Gate { & $Python (Join-Path $PSScriptRoot "tools\build_tinyasr.py") } "TinyASR Turkish payload build/verification failed."
 Invoke-Gate { & $Python (Join-Path $PSScriptRoot "tools\build_update_helper.py") } "Update supervisor build failed."
 Invoke-Gate { & $Python -m PyInstaller --clean --noconfirm --workpath $PyInstallerWork `
     (Join-Path $PSScriptRoot "wordarc.spec") }

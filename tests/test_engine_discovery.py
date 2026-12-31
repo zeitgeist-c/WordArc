@@ -41,8 +41,8 @@ def test_finds_hermes_style_and_huggingface_models_and_keeps_all_results(tmp_pat
     updates = []
     found = discovery.scan(roots=[tmp_path], progress=updates.append)
     assert {(model.name, model.kind) for model in found.models} == {
-        ("large-v3-turbo", "ggml"), ("large-v3-turbo", "ct2"), ("small", "ct2")}
-    assert len(found.models) == 3
+        ("large-v3-turbo", "ggml"), ("large-v3-turbo", "ct2")}
+    assert len(found.models) == 2
     assert updates[0]["phase"] == "search" and updates[-1]["phase"] == "complete"
     assert {row["device"] for row in discovery.choices(found)} == {"cpu"}
 
@@ -50,7 +50,7 @@ def test_finds_hermes_style_and_huggingface_models_and_keeps_all_results(tmp_pat
 def test_unknown_executable_is_listed_but_never_run_during_scan(tmp_path, monkeypatch):
     exe = tmp_path / "whisper-cli.exe"
     exe.write_bytes(b"unknown external program")
-    ggml(tmp_path / "ggml-base.bin")
+    ggml(tmp_path / "ggml-large-v3-turbo.bin")
     monkeypatch.setattr(discovery, "inspect_cli", mock.Mock(side_effect=AssertionError("must not execute")))
     found = discovery.scan(roots=[tmp_path])
     assert found.runtimes[0]["status"] == "unverified"
@@ -62,7 +62,7 @@ def test_unknown_executable_is_listed_but_never_run_during_scan(tmp_path, monkey
 def test_denied_directory_does_not_hide_later_model(tmp_path, monkeypatch):
     bad = tmp_path / "denied"
     good = tmp_path / "good"
-    ggml(good / "ggml-base.bin")
+    ggml(good / "ggml-large-v3-turbo.bin")
     original = discovery.os.scandir
     def scandir(path):
         if Path(path) == bad:
@@ -75,9 +75,9 @@ def test_denied_directory_does_not_hide_later_model(tmp_path, monkeypatch):
 
 
 def test_incomplete_ct2_and_wrong_ggml_header_are_not_offered(tmp_path):
-    folder = ct2(tmp_path / "faster-whisper-small")
+    folder = ct2(tmp_path / "faster-whisper-large-v3-turbo")
     (folder / "tokenizer.json").unlink()
-    (tmp_path / "ggml-base.bin").write_bytes(b"bad!" + bytes(2048))
+    (tmp_path / "ggml-large-v3-turbo.bin").write_bytes(b"bad!" + bytes(2048))
     assert discovery.scan(roots=[tmp_path]).models == []
 
 
@@ -126,7 +126,7 @@ def test_runtime_recovers_from_denied_cached_candidate_to_next_engine(tmp_path, 
 
 
 def test_multiple_native_copies_do_not_multiply_model_choices():
-    found = discovery.Inventory(models=[discovery.Model("base", "ggml", "shared/ggml-base.bin", 2052)])
+    found = discovery.Inventory(models=[discovery.Model("large-v3-turbo", "ggml", "shared/ggml-large-v3-turbo.bin", 2052)])
     for index in range(4):
         found.runtimes.append(dict(path=f"engine-{index}", compatible=True, status="ready", detail="",
                                    devices=[dict(name="AMD Radeon")]))
@@ -139,7 +139,7 @@ def test_timed_out_child_is_reaped():
 
 
 def test_cuda_choice_is_not_offered_when_backend_is_unavailable(tmp_path):
-    model = ct2(tmp_path / "faster-whisper-base")
+    model = ct2(tmp_path / "faster-whisper-large-v3-turbo")
     inventory = discovery.scan(roots=[model])
     assert [row["device"] for row in discovery.choices(inventory)] == ["cpu"]
     inventory.backends["cuda"]["ready"] = True
@@ -163,32 +163,32 @@ def test_explicit_ct2_selection_reaches_model_loader_without_copying(tmp_path, m
 
 
 def test_switching_shared_source_reloads_same_named_model(tmp_path, monkeypatch):
-    first = ct2(tmp_path / "one/faster-whisper-base")
-    second = ct2(tmp_path / "two/faster-whisper-base")
+    first = ct2(tmp_path / "one/faster-whisper-large-v3-turbo")
+    second = ct2(tmp_path / "two/faster-whisper-large-v3-turbo")
     monkeypatch.setattr(localspeech, "get_best_device", lambda preference: ("cpu", "int8"))
     monkeypatch.setattr(localspeech, "_model", None)
     loader = mock.Mock(side_effect=[object(), object()])
     monkeypatch.setattr(localspeech, "_load_model", loader)
-    speech_sources.link("ct2", "base", first)
-    one = localspeech.engine("base", device_preference="cpu")
-    speech_sources.link("ct2", "base", second)
-    two = localspeech.engine("base", device_preference="cpu")
+    speech_sources.link("ct2", "large-v3-turbo", first)
+    one = localspeech.engine("large-v3-turbo", device_preference="cpu")
+    speech_sources.link("ct2", "large-v3-turbo", second)
+    two = localspeech.engine("large-v3-turbo", device_preference="cpu")
     assert one is not two
     assert loader.call_count == 2
 
 
 def test_shared_ggml_choice_wins_and_disconnect_preserves_hermes_files(tmp_path):
-    shared = ggml(tmp_path / "hermes/ggml-base.bin")
-    speech_sources.link("ggml", "base", shared)
-    assert vulkan_speech.model_path("base") == shared
-    assert not localspeech._is_installed("base")
-    assert localspeech.remove("base", device_preference="cpu")
+    shared = ggml(tmp_path / "hermes/ggml-large-v3-turbo.bin")
+    speech_sources.link("ggml", "large-v3-turbo", shared)
+    assert vulkan_speech.model_path("large-v3-turbo") == shared
+    assert not localspeech._is_installed("large-v3-turbo")
+    assert localspeech.remove("large-v3-turbo", device_preference="cpu")
     assert shared.is_file()
 
 
 def test_invalid_external_selection_does_not_persist_links(tmp_path, monkeypatch):
-    shared = ggml(tmp_path / "ggml-base.bin")
-    choice = dict(model=discovery.Model("base", "ggml", str(shared), 2052), device="vulkan", runtime=str(tmp_path))
+    shared = ggml(tmp_path / "ggml-large-v3-turbo.bin")
+    choice = dict(model=discovery.Model("large-v3-turbo", "ggml", str(shared), 2052), device="vulkan", runtime=str(tmp_path))
     monkeypatch.setattr(discovery, "inspect_cli", lambda *a: dict(compatible=False, devices=[], status="incompatible", detail="old CLI"))
     with pytest.raises(ValueError):
         discovery.activate(choice)
@@ -218,6 +218,6 @@ def test_search_roots_start_with_app_local_stores(tmp_path, monkeypatch):
 
 
 def test_model_next_to_the_app_is_found_without_extra_folders(tmp_path):
-    ggml(tmp_path / "ggml-small.bin")
+    ggml(tmp_path / "ggml-large-v3-turbo.bin")
     found = discovery.scan(roots=[tmp_path])
-    assert {(model.name, model.kind) for model in found.models} == {("small", "ggml")}
+    assert {(model.name, model.kind) for model in found.models} == {("large-v3-turbo", "ggml")}

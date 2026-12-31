@@ -27,6 +27,9 @@ datas = [('ffmpeg.exe', '.'), ('assets/brand', 'assets/brand'),
          # EMA Lightning TTS weights: fetched at build time by
          # tools/fetch_ema_models.py so first Speak use needs no download.
          ('tools/vendor/ema-onnx', 'models/ema-onnx'),
+         # TinyASR Turkish-only STT bundle: built/verified by
+         # tools/build_tinyasr.py so offline Turkish dictation needs no download.
+         ('tools/vendor/tinyasr-tr', 'models/tinyasr-tr'),
          # CUDA on-demand pins: the DLLs themselves are NOT bundled (2 GB).
          # tools/build_cuda_libs.py verifies the venv wheels and vendors the
          # hash manifest; the zip is uploaded to the cuda-libs release tag.
@@ -46,6 +49,8 @@ binaries = [(src, dest) for src, dest in collect_dynamic_libs('ctranslate2')
 from tools.build_vulkan import verify as verify_vulkan
 assert verify_vulkan(), 'Build/verify the Vulkan payload before packaging'
 datas.append(('native/whisper-vulkan', 'native/whisper-vulkan'))
+from tools.build_tinyasr import verify as verify_tinyasr
+assert verify_tinyasr(), 'Build/verify the TinyASR Turkish payload before packaging'
 datas.append(('tools/vendor/update-helper', 'helpers'))
 # The on-demand CUDA runtime lives outside the package (see cuda_libs.py):
 # bundling the NVIDIA wheels would add ~2 GB. Build env keeps them for the
@@ -56,7 +61,7 @@ datas.append(('tools/vendor/update-helper', 'helpers'))
 # because they reach for binaries at runtime rather than importing them.
 hiddenimports = ['unicodedata', 'soundcard', 'faster_whisper', 'ctranslate2',
                   'engine_discovery', 'engine_scan_ui', 'speech_sources',
-                  'engine_scan_diagnostic',
+                  'engine_scan_diagnostic', 'tinyasr_speech',
                   'onnxruntime', 'tokenizers', 'huggingface_hub',
                   # EMA Lightning TTS (tts_ema.py): same ONNX runtime, plus the
                   # Rust Turkish normalizer (native module, import at runtime).

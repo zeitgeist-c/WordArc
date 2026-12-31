@@ -68,7 +68,7 @@ UNTRANSLATED = {
     "Gemini", "Model", "Google Gemini", "Claude Code", "Codex",
     "{action}: {preview}", "{name}: {preview}", "{message} ({action})",
     # Model names, the same in both languages.
-    "Whisper base", "Whisper small", "Whisper large-v3-turbo",
+    "Whisper large-v3-turbo", "TinyASR",
     # Compute device names, the same in both languages.
     "Nvidia GPU", "CPU",
 }

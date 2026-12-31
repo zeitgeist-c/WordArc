@@ -800,6 +800,10 @@ class Config:
             self.data["theme_mode"] = "dark"
         if self.data.get("local_stt_device") not in ("auto", "cuda", "vulkan", "cpu"):
             self.data["local_stt_device"] = "auto"
+        # Whisper base/small were removed; migrate legacy configs to the default
+        # Whisper large-v3-turbo so saved selections never break local dictation.
+        if self.data.get("local_stt_model") in ("base", "small", ""):
+            self.data["local_stt_model"] = "large-v3-turbo"
         try:
             reduction = int(self.data.get("duck_reduction_percent", 80))
         except (TypeError, ValueError):

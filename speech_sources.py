@@ -27,7 +27,7 @@ def selected(kind, name):
 
 
 def link(kind, name, path):
-    if kind not in ("ct2", "ggml") or name not in ("base", "small", "large-v3-turbo"):
+    if kind not in ("ct2", "ggml") or name not in ("large-v3-turbo",):
         raise ValueError("Unsupported speech source")
     with _lock:
         data = _read()

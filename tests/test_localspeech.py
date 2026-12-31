@@ -39,14 +39,16 @@ class _Conf(dict):
 
 
 class TestModelRegistry(unittest.TestCase):
-    def test_the_three_offered_names_are_the_ones_on_disk(self):
+    def test_the_offered_names_are_turbo_and_builtin_tinyasr(self):
         self.assertEqual(localspeech.model_names(),
-                         ["base", "small", "large-v3-turbo"])
+                         ["large-v3-turbo", "tinyasr-tr"])
+        self.assertEqual(localspeech.default_model(), "large-v3-turbo")
 
     def test_every_model_has_a_note_for_the_box(self):
         for name in localspeech.model_names():
             label, note = localspeech.model_label(name)
-            self.assertIn(name, label)
+            expected_label = "TinyASR" if localspeech.is_builtin(name) else name
+            self.assertIn(expected_label, label)
             self.assertTrue(note, f"{name} has no note")
 
     def test_engine_labels_name_a_place_not_a_library(self):
@@ -69,7 +71,7 @@ class TestState(unittest.TestCase):
         return root
 
     def test_absent_model_is_not_installed_and_says_how_much(self):
-        found = localspeech.state("base", self.root)
+        found = localspeech.state("large-v3-turbo", self.root)
         self.assertFalse(found.installed)
         self.assertEqual(found.size, 0)
         self.assertGreater(found.expected, 0)
@@ -77,34 +79,35 @@ class TestState(unittest.TestCase):
     def test_a_model_missing_one_file_counts_as_absent(self):
         # The model.bin is the whole weight; without it the engine cannot load,
         # so a directory that has everything else is still not installed.
-        self._fake_model("base", complete=False)
-        self.assertFalse(localspeech.state("base", self.root).installed)
+        self._fake_model("large-v3-turbo", complete=False)
+        self.assertFalse(localspeech.state("large-v3-turbo", self.root).installed)
 
     def test_a_complete_model_is_installed_and_sized(self):
-        self._fake_model("base")
-        found = localspeech.state("base", self.root)
+        self._fake_model("large-v3-turbo")
+        found = localspeech.state("large-v3-turbo", self.root)
         self.assertTrue(found.installed)
         self.assertGreater(found.size, 0)
 
     def test_unknown_model_is_never_installed(self):
         self.assertFalse(localspeech.state("gpt-4", self.root).installed)
+        self.assertFalse(localspeech.state("base", self.root).installed)
+        self.assertFalse(localspeech.state("small", self.root).installed)
 
     def test_installed_size_sums_only_what_is_there(self):
-        self._fake_model("base")
-        self._fake_model("small")
+        self._fake_model("large-v3-turbo")
         total = localspeech.installed_size(self.root)
         self.assertEqual(total,
-                         localspeech.state("base", self.root).size
-                         + localspeech.state("small", self.root).size)
+                         localspeech.state("large-v3-turbo", self.root).size)
 
     def test_remove_takes_the_directory_and_says_whether_it_did(self):
-        self._fake_model("base")
-        self.assertTrue(localspeech.remove("base", self.root))
-        self.assertFalse(localspeech.state("base", self.root).installed)
-        self.assertFalse(localspeech.remove("base", self.root))
+        self._fake_model("large-v3-turbo")
+        self.assertTrue(localspeech.remove("large-v3-turbo", self.root))
+        self.assertFalse(localspeech.state("large-v3-turbo", self.root).installed)
+        self.assertFalse(localspeech.remove("large-v3-turbo", self.root))
 
     def test_remove_ignores_a_model_that_was_never_there(self):
-        self.assertFalse(localspeech.remove("small", self.root))
+        self.assertFalse(localspeech.remove("large-v3-turbo", self.root))
+        self.assertFalse(localspeech.remove("tinyasr-tr", self.root))
 
 
 class TestEngineErrors(unittest.TestCase):
@@ -122,7 +125,7 @@ class TestEngineErrors(unittest.TestCase):
 
     def test_loading_a_model_that_is_not_there_says_how_to_get_it(self):
         with self.assertRaises(localspeech.LocalSpeechError) as ctx:
-            localspeech.engine("base", self.root)
+            localspeech.engine("large-v3-turbo", self.root)
         self.assertIn(t("Settings"), str(ctx.exception))
 
     def test_an_unknown_name_is_refused_before_anything_is_loaded(self):
@@ -269,9 +272,10 @@ class TestHumanSize(unittest.TestCase):
             self.assertTrue(shown.endswith(("MB", "GB")), shown)
 
     def test_the_box_and_the_status_line_quote_one_number(self):
-        # The list says what the download costs and the line under it says the
-        # same thing; a user who reads both must not see two figures.
+        # Downloadable models quote the same size in the combo note and status.
         for name in localspeech.model_names():
+            if localspeech.is_builtin(name):
+                continue
             in_box = localspeech.MODEL_NOTES[name].split(", ")[1]
             on_line = localspeech.human_size(localspeech.state(name).expected)
             self.assertEqual(in_box, on_line, name)
@@ -344,6 +348,8 @@ class TestModelFilesOnDisk(unittest.TestCase):
             self.skipTest("set WA_CHECK_HUB=1 to ask the hub about the repos")
         from huggingface_hub import list_repo_files
         for name in localspeech.model_names():
+            if localspeech.is_builtin(name):
+                continue
             with self.subTest(model=name):
                 carried = set(list_repo_files(localspeech._repo(name)))
                 for part in localspeech.REQUIRED_FILES:
@@ -413,7 +419,7 @@ class TestEngineDevice(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="wordarc-local-device-")
         self.addCleanup(shutil.rmtree, self.root, True)
         self.addCleanup(self._forget_model)
-        self._fake_model("base")
+        self._fake_model("large-v3-turbo")
         localspeech._model = None
         localspeech._model_name = ""
         localspeech._model_device = ("", "")
@@ -442,7 +448,7 @@ class TestEngineDevice(unittest.TestCase):
                                return_value=object()) as load:
             with self.assertLogs("wordarc.localspeech",
                                  level="INFO") as logs:
-                localspeech.engine("base", self.root)
+                localspeech.engine("large-v3-turbo", self.root)
         self.assertEqual(load.call_args.args[1:], ("cpu", "int8"))
         self.assertTrue(any("local speech device: cpu (int8)" in line
                             for line in logs.output),
@@ -453,7 +459,7 @@ class TestEngineDevice(unittest.TestCase):
                                return_value=True), \
              mock.patch.object(localspeech, "_load_model",
                                return_value=object()) as load:
-            localspeech.engine("base", self.root, "cuda")
+            localspeech.engine("large-v3-turbo", self.root, "cuda")
         self.assertEqual(load.call_args.args[1:], ("cuda", "float16"))
 
     def test_missing_cuda_libraries_fall_back_to_cpu_and_say_so(self):
@@ -467,7 +473,7 @@ class TestEngineDevice(unittest.TestCase):
                      sentinel]) as load:
             with self.assertLogs("wordarc.localspeech",
                                  level="WARNING") as logs:
-                found = localspeech.engine("base", self.root)
+                found = localspeech.engine("large-v3-turbo", self.root)
         self.assertIs(found, sentinel)
         self.assertEqual(load.call_count, 2)
         self.assertEqual(load.call_args.args[1:], ("cpu", "int8"))
@@ -485,7 +491,7 @@ class TestEngineDevice(unittest.TestCase):
                  side_effect=RuntimeError(
                      "CUDA out of memory. Tried to allocate 1.2 GiB")) as load:
             with self.assertRaises(localspeech.LocalSpeechError) as ctx:
-                localspeech.engine("base", self.root)
+                localspeech.engine("large-v3-turbo", self.root)
         self.assertIn("out of memory", str(ctx.exception).lower())
         self.assertEqual(load.call_count, 1)
         self.assertIsNone(localspeech._model)
@@ -496,15 +502,15 @@ class TestEngineDevice(unittest.TestCase):
                                return_value=False), \
              mock.patch.object(localspeech, "_load_model",
                                return_value=object()) as load:
-            localspeech.engine("base", self.root, "cpu")
+            localspeech.engine("large-v3-turbo", self.root, "cpu")
             with mock.patch.object(localspeech, "cuda_available",
                                    return_value=True):
-                localspeech.engine("base", self.root, "cuda")
+                localspeech.engine("large-v3-turbo", self.root, "cuda")
         self.assertEqual(load.call_count, 2)
         self.assertEqual(load.call_args.args[1:], ("cuda", "float16"))
 
     def test_settings_device_choice_reaches_the_load(self):
-        conf = _Conf({"transcribe_engine": "local", "local_stt_model": "base",
+        conf = _Conf({"transcribe_engine": "local", "local_stt_model": "large-v3-turbo",
                       "local_stt_device": "cpu"})
         with mock.patch.object(localspeech, "transcribe",
                                return_value="ok") as transcribe:
@@ -580,8 +586,8 @@ class TestHistoryNaming(unittest.TestCase):
     def test_the_local_engine_is_named_in_the_history_row(self):
         conf = _Cfg()
         conf["transcribe_engine"] = "local"
-        conf["local_stt_model"] = "small"
-        self.assertEqual(conf.transcribe_name(), "local:small")
+        conf["local_stt_model"] = "tinyasr-tr"
+        self.assertEqual(conf.transcribe_name(), "local:tinyasr-tr")
 
     def test_the_cloud_engine_is_named_as_before(self):
         self.assertEqual(_Cfg().transcribe_name(),

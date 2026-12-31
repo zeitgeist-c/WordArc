@@ -37,11 +37,11 @@ def files():
 
 def test_force_redownload_keeps_verified_model_until_replacement_is_ready(tmp_path, files):
     payloads, rows = files
-    root = Path(localspeech._root("base", tmp_path))
+    root = Path(localspeech._root("large-v3-turbo", tmp_path))
     root.mkdir(parents=True)
     for name, data in payloads.items():
         (root / name).write_bytes(data)
-    assert localspeech._is_installed("base", tmp_path)
+    assert localspeech._is_installed("large-v3-turbo", tmp_path)
     calls = []
     def fetch(url, offset=0):
         name = url.split("/")[-1].split("?")[0]
@@ -50,9 +50,9 @@ def test_force_redownload_keeps_verified_model_until_replacement_is_ready(tmp_pa
         return Response(payloads[name], offset)
     with mock.patch.object(localspeech, "_download_manifest", return_value=("public/model", "revision-123456789", rows)), \
          mock.patch.object(localspeech, "_download_open", side_effect=fetch):
-        localspeech.download("base", tmp_path, force=True)
+        localspeech.download("large-v3-turbo", tmp_path, force=True)
     assert set(calls) == set(payloads)
-    assert localspeech._is_installed("base", tmp_path)
+    assert localspeech._is_installed("large-v3-turbo", tmp_path)
 
 @pytest.mark.parametrize("ignore_range", [False, True])
 def test_cancel_keeps_part_and_retry_resumes_or_restarts_safely(tmp_path, files, ignore_range):
@@ -64,9 +64,9 @@ def test_cancel_keeps_part_and_retry_resumes_or_restarts_safely(tmp_path, files,
     with mock.patch.object(localspeech, "_download_manifest", return_value=("public/model", "revision-123456789", rows)), \
          mock.patch.object(localspeech, "_download_open", side_effect=first):
         with pytest.raises(localspeech.Cancelled):
-            localspeech.download("base", tmp_path, should_stop=stop.is_set)
-    assert not localspeech.state("base", tmp_path).installed
-    parts = list(Path(localspeech._root("base", tmp_path)).glob("model.bin.*.part"))
+            localspeech.download("large-v3-turbo", tmp_path, should_stop=stop.is_set)
+    assert not localspeech.state("large-v3-turbo", tmp_path).installed
+    parts = list(Path(localspeech._root("large-v3-turbo", tmp_path)).glob("model.bin.*.part"))
     assert len(parts) == 1 and parts[0].stat().st_size > 0
     offsets = []
     progress = []
@@ -76,9 +76,9 @@ def test_cancel_keeps_part_and_retry_resumes_or_restarts_safely(tmp_path, files,
         return Response(payloads[name], offset, ignore_range=ignore_range)
     with mock.patch.object(localspeech, "_download_manifest", return_value=("public/model", "revision-123456789", rows)), \
          mock.patch.object(localspeech, "_download_open", side_effect=retry):
-        localspeech.download("base", tmp_path, on_progress=progress.append)
+        localspeech.download("large-v3-turbo", tmp_path, on_progress=progress.append)
     assert offsets[0] > 0
-    assert localspeech.state("base", tmp_path).installed
+    assert localspeech.state("large-v3-turbo", tmp_path).installed
     assert progress[-1].phase == "complete"
     assert progress[-1].completed == progress[-1].total
     assert not parts[0].exists()
@@ -94,9 +94,9 @@ def test_bad_checksum_is_not_committed_as_installed(tmp_path, files):
          mock.patch.object(localspeech, "_download_open", side_effect=corrupt), \
          mock.patch.object(localspeech.time, "sleep"):
         with pytest.raises(localspeech.LocalSpeechError, match="checksum"):
-            localspeech.download("base", tmp_path)
-    assert not localspeech.state("base", tmp_path).installed
-    assert not Path(localspeech._root("base", tmp_path), "model.bin").exists()
+            localspeech.download("large-v3-turbo", tmp_path)
+    assert not localspeech.state("large-v3-turbo", tmp_path).installed
+    assert not Path(localspeech._root("large-v3-turbo", tmp_path), "model.bin").exists()
 
 
 def test_failure_message_is_preserved_and_progress_is_displayed():
@@ -107,19 +107,19 @@ def test_failure_message_is_preserved_and_progress_is_displayed():
     try:
         window.transcribe_engine.setCurrentIndex(
             window.transcribe_engine.findData("local"))
-        window._download_name = "base"
-        window._on_local_download_progress(localspeech.DownloadProgress("base", 50, 100, 10, 5, "model.bin"))
+        window._download_name = "large-v3-turbo"
+        window._on_local_download_progress(localspeech.DownloadProgress("large-v3-turbo", 50, 100, 10, 5, "model.bin"))
         assert window.download_bar.value() == 500
         assert "model.bin" in window.download_file.text()
         window.download_cancel.click()
         assert window._download_stop.is_set()
         window._download_stop.clear()
-        window._on_local_download_done("base", "network detail")
+        window._on_local_download_done("large-v3-turbo", "network detail")
         fixture.wait_local_inspection()
         assert "network detail" in window.local_status.text()
         assert window.local_download_button.isEnabled()
-        window._download_name = "base"
-        window._on_local_download_done("base", "")
+        window._download_name = "large-v3-turbo"
+        window._on_local_download_done("large-v3-turbo", "")
         assert window.download_bar.value() == 1000
         assert window._download_name is None
     finally:
@@ -137,8 +137,8 @@ def test_successful_download_clears_stale_cuda_verdict():
         window.conf._cuda_failure = localspeech.CudaUnavailable("old")
         window.conf._cuda_failure_device = "cuda"
         localspeech._cuda_failed = True
-        window._download_name = "base"
-        window._on_local_download_done("base", "")
+        window._download_name = "large-v3-turbo"
+        window._on_local_download_done("large-v3-turbo", "")
         assert not hasattr(window.conf, "_cuda_failure")
         assert not hasattr(window.conf, "_cuda_failure_device")
         assert localspeech._cuda_failed is False

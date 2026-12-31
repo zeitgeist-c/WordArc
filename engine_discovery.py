@@ -11,7 +11,7 @@ import time
 
 import speech_sources
 
-NAMES = ("base", "small", "large-v3-turbo")
+NAMES = ("large-v3-turbo",)
 PRUNE = {".git", "node_modules", "site-packages", "__pycache__", "uv",
          "sessions", "session-exports", "logs", "windows", "$recycle.bin",
          "system volume information", "windowsapps", "browser-automation",
@@ -188,9 +188,6 @@ def _model_name(path):
     text = str(path).lower().replace("_", "-")
     if "large-v3-turbo" in text or "whisper-turbo" in text:
         return "large-v3-turbo"
-    for name in ("base", "small"):
-        if re.search(rf"(?:ggml-|whisper-|[/\\]){name}(?:\.bin|[/\\]|$)", text):
-            return name
     return ""
 
 

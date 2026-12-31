@@ -36,14 +36,14 @@ def test_auto_retries_whole_audio_on_ggml_cpu_once(monkeypatch):
     monkeypatch.setattr(vk, "available", lambda: True)
     monkeypatch.setattr(vk, "installed", lambda *args: True)
     with mock.patch.object(vk, "transcribe", side_effect=[vk.VulkanError("driver failed"), "complete transcript"]) as run:
-        assert stt.transcribe("base", "original.wav", "tr", "names", device_preference="auto") == "complete transcript"
+        assert stt.transcribe("large-v3-turbo", "original.wav", "tr", "names", device_preference="auto") == "complete transcript"
     assert run.call_count == 2
     assert run.call_args_list[0].kwargs["use_gpu"] is True
     assert run.call_args_list[1].kwargs["use_gpu"] is False
-    assert run.call_args_list[1].args[:4] == ("base", "original.wav", "tr", "names")
+    assert run.call_args_list[1].args[:4] == ("large-v3-turbo", "original.wav", "tr", "names")
     assert vk._failed
     with mock.patch.object(vk, "transcribe", return_value="second") as run:
-        assert stt.transcribe("base", "second.wav", device_preference="auto") == "second"
+        assert stt.transcribe("large-v3-turbo", "second.wav", device_preference="auto") == "second"
         assert run.call_args.kwargs["use_gpu"] is False
 
 
@@ -51,7 +51,7 @@ def test_explicit_gpu_does_not_change_config_without_consent(monkeypatch):
     monkeypatch.setattr(vk, "installed", lambda *args: True)
     with mock.patch.object(vk, "transcribe", side_effect=vk.VulkanError("AMD driver failed")) as run:
         with pytest.raises(stt.VulkanUnavailable, match="AMD driver"):
-            stt.transcribe("base", "same.wav", device_preference="vulkan")
+            stt.transcribe("large-v3-turbo", "same.wav", device_preference="vulkan")
     run.assert_called_once()
     assert not vk._failed
 
@@ -65,7 +65,7 @@ def test_existing_cpu_model_keeps_working_before_vulkan_download(monkeypatch):
     with mock.patch.object(stt, "engine", return_value=model) as engine, \
          mock.patch.object(stt, "_read_wav", return_value=[0.1]), \
          mock.patch.object(vk, "transcribe") as gpu:
-        assert stt.transcribe("base", "old.wav", device_preference="auto") == "kept working"
+        assert stt.transcribe("large-v3-turbo", "old.wav", device_preference="auto") == "kept working"
     assert engine.call_args.args[2] == "cpu"
     gpu.assert_not_called()
 
@@ -74,7 +74,7 @@ def test_saved_cpu_can_use_the_existing_ggml_model(monkeypatch):
     monkeypatch.setattr(stt, "_is_installed", lambda *args: False)
     monkeypatch.setattr(vk, "installed", lambda *args: True)
     with mock.patch.object(vk, "transcribe", return_value="recovered") as run:
-        assert stt.transcribe("base", "same.wav", device_preference="cpu") == "recovered"
+        assert stt.transcribe("large-v3-turbo", "same.wav", device_preference="cpu") == "recovered"
     assert run.call_args.kwargs["use_gpu"] is False
 
 
@@ -83,7 +83,7 @@ def test_auto_uses_ggml_cpu_when_amd_driver_is_unavailable(monkeypatch):
     monkeypatch.setattr(stt, "_is_installed", lambda *args: False)
     monkeypatch.setattr(vk, "installed", lambda *args: True)
     with mock.patch.object(vk, "transcribe", return_value="CPU without AMD driver") as run:
-        assert stt.transcribe("base", "same.wav", device_preference="auto") == "CPU without AMD driver"
+        assert stt.transcribe("large-v3-turbo", "same.wav", device_preference="auto") == "CPU without AMD driver"
     assert run.call_args.kwargs["use_gpu"] is False
 
 
@@ -97,14 +97,14 @@ def test_config_preserves_vulkan_across_reload(tmp_path, monkeypatch):
 
 
 def test_ggml_storage_and_remove_never_touch_cpu_weights(tmp_path):
-    path = vk.model_path("base", tmp_path)
+    path = vk.model_path("large-v3-turbo", tmp_path)
     path.parent.mkdir()
     path.write_bytes(b"lmgg" + b"x" * 1024)
-    cpu = tmp_path / "Systran--faster-whisper-base"
+    cpu = tmp_path / "mobiuslabsgmbh--faster-whisper-large-v3-turbo"
     cpu.mkdir()
     (cpu / "model.bin").write_bytes(b"preserve")
-    assert stt.state("base", tmp_path, "vulkan").installed
-    assert stt.remove("base", tmp_path, "vulkan")
+    assert stt.state("large-v3-turbo", tmp_path, "vulkan").installed
+    assert stt.remove("large-v3-turbo", tmp_path, "vulkan")
     assert not path.exists()
     assert (cpu / "model.bin").read_bytes() == b"preserve"
 
@@ -139,7 +139,7 @@ def test_native_json_offsets_are_seconds_and_proof_of_gpu_is_required(native_con
         kwargs["stderr"].write(b"whisper_model_load: Vulkan1 total size = 100 MB\nwhisper_backend_init_gpu: using Vulkan1 backend\n")
         return mock.Mock(poll=lambda: 0, returncode=0)
     with mock.patch.object(vk.subprocess, "Popen", side_effect=start) as popen:
-        assert vk.transcribe("base", native_context, "tr", with_segments=True) == [(1.25, 3.5, "merhaba")]
+        assert vk.transcribe("large-v3-turbo", native_context, "tr", with_segments=True) == [(1.25, 3.5, "merhaba")]
     args = popen.call_args.args[0]
     assert args[args.index("-dev") + 1] == "1"
     assert args[args.index("-l") + 1] == "tr"
@@ -150,7 +150,7 @@ def test_cancel_kills_and_reaps_native_process(native_context):
     process = mock.Mock(poll=lambda: None)
     with mock.patch.object(vk.subprocess, "Popen", return_value=process):
         with pytest.raises(stt.Cancelled):
-            vk.transcribe("base", native_context, should_stop=lambda: next(calls))
+            vk.transcribe("large-v3-turbo", native_context, should_stop=lambda: next(calls))
     process.kill.assert_called_once()
     process.wait.assert_called_once()
 
@@ -161,7 +161,7 @@ def test_native_silent_cpu_fallback_is_not_reported_as_gpu(native_context):
         return mock.Mock(poll=lambda: 0, returncode=0)
     with mock.patch.object(vk.subprocess, "Popen", side_effect=start):
         with pytest.raises(vk.VulkanError):
-            vk.transcribe("base", native_context)
+            vk.transcribe("large-v3-turbo", native_context)
 
 
 def test_vulkan_consent_saves_cpu_and_retries_same_recording(tmp_path, monkeypatch):

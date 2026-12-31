@@ -36,10 +36,10 @@ def test_late_dll_error_retries_entire_recording_on_cpu(segments, late):
     cpu.transcribe.return_value = (iter([types.SimpleNamespace(start=0, end=2, text=' final text ')]), None)
     with mock.patch.object(stt, 'engine', side_effect=[gpu, cpu]) as engine, \
          mock.patch.object(stt, '_read_wav', return_value=[0.1]):
-        result = stt.transcribe('base', 'recording.wav', 'tr', with_segments=segments,
+        result = stt.transcribe('large-v3-turbo', 'recording.wav', 'tr', with_segments=segments,
                                 where='isolated-models', device_preference='auto')
     assert result == ([(0, 2, 'final text')] if segments else 'final text')
-    assert engine.call_args.args == ('base', 'isolated-models', 'cpu')
+    assert engine.call_args.args == ('large-v3-turbo', 'isolated-models', 'cpu')
     assert stt._cuda_failed
     assert 'cublas64_12.dll' in stt.last_fallback_note()
     assert cpu.transcribe.call_args.kwargs['language'] == 'tr'
@@ -54,7 +54,7 @@ def test_execution_errors_are_not_hidden(message):
     with mock.patch.object(stt, 'engine', return_value=gpu) as engine, \
          mock.patch.object(stt, '_read_wav', return_value=[0.1]):
         with pytest.raises(stt.LocalSpeechError, match=message):
-            stt.transcribe('base', 'recording.wav')
+            stt.transcribe('large-v3-turbo', 'recording.wav')
     assert engine.call_count == 1
 
 
@@ -64,8 +64,8 @@ def test_auto_keeps_cpu_after_dll_failure():
     with mock.patch.object(stt, 'cuda_available', return_value=True), \
          mock.patch.object(stt, '_is_installed', return_value=True), \
          mock.patch.object(stt, '_load_model', return_value=cpu) as load:
-        assert stt.engine('base', 'isolated-models', 'auto') is cpu
-        assert stt.engine('base', 'isolated-models', 'auto') is cpu
+        assert stt.engine('large-v3-turbo', 'isolated-models', 'auto') is cpu
+        assert stt.engine('large-v3-turbo', 'isolated-models', 'auto') is cpu
     assert load.call_count == 1
     assert load.call_args.args[1:] == ('cpu', 'int8')
 
@@ -97,7 +97,7 @@ def test_cached_cuda_failure_blocks_retry_until_reset():
     import types
     conf = types.SimpleNamespace(
         get=lambda key, default=None: {'transcribe_engine': 'local',
-                                       'local_stt_model': 'base',
+                                       'local_stt_model': 'large-v3-turbo',
                                        'local_stt_device': 'cuda'}.get(key, default),
         _cuda_recovery=lambda reason, should_stop: False,
         _cuda_failure=stt.CudaUnavailable('GPU support is not downloaded yet.'),

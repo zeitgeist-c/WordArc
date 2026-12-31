@@ -253,6 +253,7 @@ Checks and packaging:
 |---|---|---|
 | **Gemini batch / instant** | cloud | needs an API key; batch types up a finished recording, instant streams it live |
 | **faster-whisper (CPU)** | local | default local path, no GPU needed |
+| **TinyASR (Turkish only)** | local | built into the installer (~38 MB), no download, Turkish speech only |
 | **faster-whisper (CUDA)** | local GPU | downloaded on demand, NVIDIA only |
 | **whisper.cpp Vulkan** | local GPU | AMD path since 0.6.9, separate GGML model |
 

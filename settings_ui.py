@@ -2387,7 +2387,9 @@ class SettingsWindow(QDialog):
     def _engine_summary(self):
         """One short phrase naming the engine that would answer now."""
         if self.transcribe_engine.currentData() == "local":
-            return f"Whisper {self.local_stt_model.currentData()}"
+            label, _note = localspeech.model_label(
+                self.local_stt_model.currentData() or localspeech.default_model())
+            return label
         if self.transcribe_engine.currentData() == "live":
             model = (
                 self.live_stt_model.currentText()
@@ -2404,6 +2406,8 @@ class SettingsWindow(QDialog):
             return
         local = self.transcribe_engine.currentData() == "local"
         live = self.transcribe_engine.currentData() == "live"
+        selected_model = self.local_stt_model.currentData()
+        builtin = local and localspeech.is_builtin(selected_model)
         self.cloud_row.setVisible(not local and not live)
         self.transcribe_status.setVisible(not local and not live)
         if hasattr(self, "live_model_row"):
@@ -2418,6 +2422,33 @@ class SettingsWindow(QDialog):
             self.local_privacy_note.setVisible(local)
             enabled = hasattr(self, "cleanup_enabled") and self.cleanup_enabled.isChecked()
             self.local_privacy_note.setText(t("Audio stays on this computer. Cleanup sends the text to Gemini when enabled." if enabled else "Audio stays on this computer. Cleanup is off; the raw transcript is used."))
+        if hasattr(self, "local_language_note"):
+            self.local_language_note.setVisible(builtin)
+            if builtin:
+                self.local_language_note.setText(t(
+                    "TinyASR supports Turkish only and runs offline on CPU. "
+                    "Switch to Whisper large-v3-turbo for other languages."))
+        if builtin:
+            # Built-in TinyASR needs no GPU probe, download or remove buttons.
+            if hasattr(self, "device_row"):
+                self.device_row.setVisible(False)
+                self.local_device_note.setVisible(False)
+            self._download_cuda_only = False
+            self.local_download_button.setVisible(False)
+            self.local_remove_button.setVisible(False)
+            self.local_download_button.setEnabled(False)
+            self.local_remove_button.setEnabled(False)
+            current = localspeech.state(selected_model)
+            if current.installed:
+                self.local_status.setText(t(
+                    "TinyASR (Turkish) is built in ({size}) and ready offline.",
+                    size=localspeech.human_size(current.size)))
+            else:
+                self.local_status.setText(t(
+                    "The built-in TinyASR Turkish model is missing. Reinstall WordArc to get it back."))
+            return
+        self.local_download_button.setVisible(local)
+        self.local_remove_button.setVisible(local)
         if hasattr(self, "device_row"):
             self.device_row.setVisible(local)
             self.local_device_note.setVisible(local)
@@ -2447,6 +2478,8 @@ class SettingsWindow(QDialog):
                 self.local_device_note.setText(note)
                 self.local_device_note.setToolTip(snapshot.get("runtime_path", ""))
         if self._download_name:
+            if hasattr(self, "local_language_note"):
+                self.local_language_note.setVisible(False)
             self.local_download_button.setEnabled(False)
             self.local_remove_button.setEnabled(False)
             return
@@ -2459,6 +2492,10 @@ class SettingsWindow(QDialog):
         if snapshot["backend"] == "vulkan":
             for index in range(self.local_stt_model.count()):
                 model = self.local_stt_model.itemData(index)
+                if localspeech.is_builtin(model):
+                    label, note = localspeech.model_label(model)
+                    self.local_stt_model.setItemText(index, f"{label} — {t(note)}")
+                    continue
                 size = localspeech.human_size(snapshot["states"][model].expected)
                 self.local_stt_model.setItemText(index, f"Whisper {model} — {size} (Vulkan)")
             if name in snapshot["cpu_only"]:
@@ -2468,7 +2505,7 @@ class SettingsWindow(QDialog):
                 model = self.local_stt_model.itemData(index)
                 label, note = localspeech.model_label(model)
                 current_model = snapshot["states"][model]
-                if current_model.path.endswith(".bin"):
+                if not localspeech.is_builtin(model) and current_model.path.endswith(".bin"):
                     note = localspeech.human_size(current_model.expected)
                 self.local_stt_model.setItemText(index, f"{label} — {t(note)}")
         current = snapshot["states"][name]
@@ -2531,7 +2568,8 @@ class SettingsWindow(QDialog):
                 states={name: localspeech.state(name, device_preference=storage_preference)
                         for name in names},
                 cpu_only={name for name in names
-                          if not localspeech.vulkan_speech.installed(name)
+                          if not localspeech.is_builtin(name)
+                          and not localspeech.vulkan_speech.installed(name)
                           and localspeech._is_installed(name)})
             if snapshot["backend"] == "vulkan":
                 if snapshot["runtime_ready"]:
@@ -2566,6 +2604,8 @@ class SettingsWindow(QDialog):
             return
         snapshot = self._local_snapshots.get(preference, {})
         current = snapshot.get("states", {}).get(name) if isinstance(snapshot, dict) else None
+        if localspeech.is_builtin(name):
+            return
         repair_vulkan = (preference == "vulkan" or current is not None and current.path.endswith(".bin"))
         model_installed = bool(current and current.installed)
         force = model_installed and not cuda_only and not (repair_vulkan and not snapshot.get("runtime_ready", False))
@@ -2832,7 +2872,7 @@ class SettingsWindow(QDialog):
 
     def _remove_local_model(self):
         name = self.local_stt_model.currentData()
-        if not name:
+        if not name or localspeech.is_builtin(name):
             return
         preference = self.local_stt_device.currentData() or "auto"
         import speech_sources
@@ -3412,9 +3452,8 @@ class SettingsWindow(QDialog):
             # is what the user is choosing between, so that one is translated.
             self.local_stt_model.addItem(f"{label} — {t(note)}", name)
         self.local_stt_model.setToolTip(t(
-            "Measured on Turkish dictation. base is quick and the smallest "
-            "download; small is in between; large-v3-turbo reads hardest audio "
-            "most reliably and never invents a closing sentence."))
+            "Whisper large-v3-turbo is the default multilingual model for hardest audio. "
+            "TinyASR is built in, works offline on CPU, and supports Turkish only."))
         self.local_stt_device = FitsOnScreenCombo()
         for label, value in localspeech.DEVICE_CHOICES:
             self.local_stt_device.addItem(t(label), value)
@@ -3457,6 +3496,11 @@ class SettingsWindow(QDialog):
         self.local_status.setObjectName("muted")
         self.local_status.setWordWrap(True)
         stt_body.addWidget(self.local_status)
+        self.local_language_note = QLabel("")
+        self.local_language_note.setObjectName("sharedAiNote")
+        self.local_language_note.setWordWrap(True)
+        self.local_language_note.hide()
+        stt_body.addWidget(self.local_language_note)
         self.local_privacy_note = QLabel()
         self.local_privacy_note.setObjectName("muted")
         self.local_privacy_note.setWordWrap(True)

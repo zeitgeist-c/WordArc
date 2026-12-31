@@ -679,9 +679,8 @@ TR = {
     "Batch Transcription (Gemini)": "Toplu Çeviri (Gemini)",
     "Local (this computer)": "Yerel (bu bilgisayar)",
     "Download": "İndir",
-    "quick, 141 MB": "hızlı, 141 MB",
-    "middle, 464 MB": "orta, 464 MB",
     "hardest audio, 1,5 GB": "en zor ses, 1,5 GB",
+    "Turkish only, built-in": "yalnız Türkçe, gömülü",
     "Local transcribes on this computer and sends no audio anywhere. "
     "Batch Transcription and Instant Transcription use Gemini and need "
     "an API key: Batch Transcription types up a recording after it "
@@ -691,12 +690,24 @@ TR = {
         "Toplu Çeviri ve Anlık Çeviri, Gemini kullanır ve API anahtarı ister: "
         "Toplu Çeviri, kayıt bittikten sonra yazıya çevirir; Anlık Çeviri ise "
         "konuşurken akıtır ve kelimeleri sen daha konuşurken gösterir.",
-    "Measured on Turkish dictation. base is quick and the smallest download; "
-    "small is in between; large-v3-turbo reads hardest audio most reliably and "
-    "never invents a closing sentence.":
-        "Türkçe dikte üzerinde ölçüldü. base hızlı ve indirmesi en küçük; small "
-        "arasında; large-v3-turbo en zor sesi en güvenilir okur ve kapanış "
-        "cümlesi uydurmaz.",
+    "Whisper large-v3-turbo is the default multilingual model for hardest audio. "
+    "TinyASR is built in, works offline on CPU, and supports Turkish only.":
+        "Whisper large-v3-turbo en zor sesler için varsayılan çok dilli modeldir. "
+        "TinyASR gömülüdür, CPU üzerinde çevrimdışı çalışır ve yalnız Türkçeyi destekler.",
+    "TinyASR supports Turkish only and runs offline on CPU. "
+    "Switch to Whisper large-v3-turbo for other languages.":
+        "TinyASR yalnız Türkçeyi destekler ve CPU üzerinde çevrimdışı çalışır. "
+        "Diğer diller için Whisper large-v3-turbo modeline geçin.",
+    "TinyASR (Turkish) is built in ({size}) and ready offline.":
+        "TinyASR (Türkçe) gömülüdür ({size}) ve çevrimdışı hazırdır.",
+    "The built-in TinyASR Turkish model is missing. Reinstall WordArc to get it back.":
+        "Gömülü TinyASR Türkçe modeli eksik. Geri almak için WordArc'ı yeniden kurun.",
+    "TinyASR only supports Turkish. Choose Turkish in Speech language, "
+    "or switch the local model to Whisper large-v3-turbo.":
+        "TinyASR yalnız Türkçeyi destekler. Konuşma dilinde Türkçeyi seçin "
+        "veya yerel modeli Whisper large-v3-turbo olarak değiştirin.",
+    "TinyASR runs in its own isolated engine and cannot be loaded directly.":
+        "TinyASR kendi izole motorunda çalışır ve doğrudan yüklenemez.",
     "{name} is installed ({size}) and ready.":
         "{name} kurulu ({size}) ve hazır.",
     "{name} is not downloaded yet — {size}. Downloaded once, it works "
@@ -2960,3 +2971,119 @@ for _code, _values in {
     ),
 }.items():
     TABLES[_code].update(dict(zip(_INLINE_KEY_EDITOR_KEYS, _values)))
+
+# --- TinyASR built-in Turkish model & removed base/small strings ------------
+_TINYASR_KEYS = (
+    "Turkish only, built-in",
+    "Whisper large-v3-turbo is the default multilingual model for hardest audio. "
+    "TinyASR is built in, works offline on CPU, and supports Turkish only.",
+    "TinyASR supports Turkish only and runs offline on CPU. "
+    "Switch to Whisper large-v3-turbo for other languages.",
+    "TinyASR (Turkish) is built in ({size}) and ready offline.",
+    "The built-in TinyASR Turkish model is missing. Reinstall WordArc to get it back.",
+    "TinyASR only supports Turkish. Choose Turkish in Speech language, "
+    "or switch the local model to Whisper large-v3-turbo.",
+    "TinyASR runs in its own isolated engine and cannot be loaded directly.",
+)
+for _code, _values in {
+    "de": (
+        "nur Türkisch, integriert",
+        "Whisper large-v3-turbo ist das mehrsprachige Standardmodell für schwieriges Audio. TinyASR ist integriert, läuft offline auf der CPU und unterstützt nur Türkisch.",
+        "TinyASR unterstützt nur Türkisch und läuft offline auf der CPU. Wechsle für andere Sprachen zu Whisper large-v3-turbo.",
+        "TinyASR (Türkisch) ist integriert ({size}) und offline bereit.",
+        "Das integrierte TinyASR-Modell für Türkisch fehlt. Installiere WordArc neu, um es wiederherzustellen.",
+        "TinyASR unterstützt nur Türkisch. Wähle Türkisch als Sprachsprache oder wechsle zu Whisper large-v3-turbo.",
+        "TinyASR läuft in seiner eigenen isolierten Engine und kann nicht direkt geladen werden.",
+    ),
+    "es": (
+        "solo turco, integrado",
+        "Whisper large-v3-turbo es el modelo multilingüe predeterminado para audio difícil. TinyASR está integrado, funciona sin conexión en CPU y solo admite turco.",
+        "TinyASR solo admite turco y funciona sin conexión en CPU. Cambia a Whisper large-v3-turbo para otros idiomas.",
+        "TinyASR (turco) está integrado ({size}) y listo sin conexión.",
+        "Falta el modelo integrado TinyASR para turco. Reinstala WordArc para recuperarlo.",
+        "TinyASR solo admite turco. Elige turco en idioma de voz o cambia a Whisper large-v3-turbo.",
+        "TinyASR se ejecuta en su propio motor aislado y no puede cargarse directamente.",
+    ),
+    "fr": (
+        "turc uniquement, intégré",
+        "Whisper large-v3-turbo est le modèle multilingue par défaut pour l'audio difficile. TinyASR est intégré, fonctionne hors ligne sur CPU et ne prend en charge que le turc.",
+        "TinyASR ne prend en charge que le turc et fonctionne hors ligne sur CPU. Passez à Whisper large-v3-turbo pour les autres langues.",
+        "TinyASR (turc) est intégré ({size}) et prêt hors ligne.",
+        "Le modèle TinyASR turc intégré est manquant. Réinstallez WordArc pour le récupérer.",
+        "TinyASR ne prend en charge que le turc. Choisissez le turc comme langue parlée ou passez à Whisper large-v3-turbo.",
+        "TinyASR s'exécute dans son propre moteur isolé et ne peut pas être chargé directement.",
+    ),
+    "it": (
+        "solo turco, integrato",
+        "Whisper large-v3-turbo è il modello multilingue predefinito per l'audio difficile. TinyASR è integrato, funziona offline su CPU e supporta solo il turco.",
+        "TinyASR supporta solo il turco e funziona offline su CPU. Passa a Whisper large-v3-turbo per le altre lingue.",
+        "TinyASR (turco) è integrato ({size}) e pronto offline.",
+        "Il modello TinyASR turco integrato è mancante. Reinstalla WordArc per ripristinarlo.",
+        "TinyASR supporta solo il turco. Scegli il turco nella lingua del parlato o passa a Whisper large-v3-turbo.",
+        "TinyASR viene eseguito nel proprio motore isolato e non può essere caricato direttamente.",
+    ),
+    "pt-BR": (
+        "somente turco, integrado",
+        "Whisper large-v3-turbo é o modelo multilíngue padrão para áudio difícil. O TinyASR é integrado, funciona offline na CPU e suporta apenas turco.",
+        "O TinyASR suporta apenas turco e funciona offline na CPU. Mude para Whisper large-v3-turbo para outros idiomas.",
+        "O TinyASR (turco) é integrado ({size}) e está pronto offline.",
+        "O modelo integrado TinyASR para turco está ausente. Reinstale o WordArc para recuperá-lo.",
+        "O TinyASR suporta apenas turco. Escolha turco em Idioma da fala ou mude para Whisper large-v3-turbo.",
+        "O TinyASR roda em seu próprio motor isolado e não pode ser carregado diretamente.",
+    ),
+    "ru": (
+        "только турецкий, встроен",
+        "Whisper large-v3-turbo — многоязычная модель по умолчанию для сложного аудио. TinyASR встроен, работает офлайн на CPU и поддерживает только турецкий.",
+        "TinyASR поддерживает только турецкий и работает офлайн на CPU. Для других языков переключитесь на Whisper large-v3-turbo.",
+        "TinyASR (турецкий) встроен ({size}) и готов к работе офлайн.",
+        "Встроенная модель TinyASR для турецкого отсутствует. Переустановите WordArc.",
+        "TinyASR поддерживает только турецкий. Выберите турецкий язык речи или переключитесь на Whisper large-v3-turbo.",
+        "TinyASR работает в отдельном изолированном движке и не может загружаться напрямую.",
+    ),
+    "pl": (
+        "tylko turecki, wbudowany",
+        "Whisper large-v3-turbo to domyślny model wielojęzyczny do trudnego dźwięku. TinyASR jest wbudowany, działa offline na CPU i obsługuje tylko język turecki.",
+        "TinyASR obsługuje tylko język turecki i działa offline na CPU. Dla innych języków przełącz się na Whisper large-v3-turbo.",
+        "TinyASR (turecki) jest wbudowany ({size}) i gotowy offline.",
+        "Brak wbudowanego modelu TinyASR dla języka tureckiego. Zainstaluj ponownie WordArc.",
+        "TinyASR obsługuje tylko język turecki. Wybierz turecki jako język mowy lub przełącz się na Whisper large-v3-turbo.",
+        "TinyASR działa we własnym izolowanym silniku i nie może być ładowany bezpośrednio.",
+    ),
+    "nl": (
+        "alleen Turks, ingebouwd",
+        "Whisper large-v3-turbo is het meertalige standaardmodel voor lastige audio. TinyASR is ingebouwd, werkt offline op CPU en ondersteunt alleen Turks.",
+        "TinyASR ondersteunt alleen Turks en werkt offline op CPU. Schakel voor andere talen over naar Whisper large-v3-turbo.",
+        "TinyASR (Turks) is ingebouwd ({size}) en offline gereed.",
+        "Het ingebouwde TinyASR-model voor Turks ontbreekt. Installeer WordArc opnieuw om het terug te krijgen.",
+        "TinyASR ondersteunt alleen Turks. Kies Turks bij spraaktaal of schakel over naar Whisper large-v3-turbo.",
+        "TinyASR draait in een eigen geïsoleerde engine en kan niet direct worden geladen.",
+    ),
+    "zh-CN": (
+        "仅限土耳其语，内置",
+        "Whisper large-v3-turbo 是处理复杂音频的默认多语言模型。TinyASR 已内置，在 CPU 上离线运行，仅支持土耳其语。",
+        "TinyASR 仅支持土耳其语并在 CPU 上离线运行。其他语言请切换到 Whisper large-v3-turbo。",
+        "TinyASR（土耳其语）已内置（{size}），可离线使用。",
+        "内置的 TinyASR 土耳其语模型缺失。请重新安装 WordArc 以恢复。",
+        "TinyASR 仅支持土耳其语。请在语音语言中选择土耳其语，或切换到 Whisper large-v3-turbo。",
+        "TinyASR 在独立的隔离引擎中运行，无法直接加载。",
+    ),
+    "ja": (
+        "トルコ語のみ、内蔵",
+        "Whisper large-v3-turbo は難しい音声向けの既定の多言語モデルです。TinyASR は内蔵されており、CPU でオフライン動作し、トルコ語のみに対応します。",
+        "TinyASR はトルコ語のみに対応し、CPU でオフライン動作します。他の言語には Whisper large-v3-turbo に切り替えてください。",
+        "TinyASR（トルコ語）は内蔵済み（{size}）でオフライン利用できます。",
+        "内蔵の TinyASR トルコ語モデルが見つかりません。WordArc を再インストールしてください。",
+        "TinyASR はトルコ語のみに対応します。音声言語でトルコ語を選ぶか、Whisper large-v3-turbo に切り替えてください。",
+        "TinyASR は独立した分離エンジンで動作するため、直接読み込めません。",
+    ),
+    "ko": (
+        "터키어 전용, 내장",
+        "Whisper large-v3-turbo는 어려운 오디오를 위한 기본 다국어 모델입니다. TinyASR는 내장되어 CPU에서 오프라인으로 동작하며 터키어만 지원합니다.",
+        "TinyASR는 터키어만 지원하며 CPU에서 오프라인으로 동작합니다. 다른 언어는 Whisper large-v3-turbo로 전환하세요.",
+        "TinyASR(터키어)는 내장되어 있으며({size}) 오프라인에서 바로 사용할 수 있습니다.",
+        "내장된 TinyASR 터키어 모델이 없습니다. WordArc를 다시 설치하세요.",
+        "TinyASR는 터키어만 지원합니다. 음성 언어에서 터키어를 선택하거나 Whisper large-v3-turbo로 전환하세요.",
+        "TinyASR는 별도의 격리된 엔진에서 실행되며 직접 로드할 수 없습니다.",
+    ),
+}.items():
+    TABLES[_code].update(dict(zip(_TINYASR_KEYS, _values)))

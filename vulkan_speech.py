@@ -19,8 +19,9 @@ from i18n import t
 _log = logging.getLogger("wordarc.vulkan")
 VERSION = "1.9.2"
 MODEL_REPO = "ggerganov/whisper.cpp"
-MODEL_FILES = {name: f"ggml-{name}.bin" for name in ("base", "small", "large-v3-turbo")}
-MODEL_SIZES = {"base": 147_951_465, "small": 487_601_967, "large-v3-turbo": 1_624_555_275}
+# Only Whisper large-v3-turbo remains as a downloadable Whisper model.
+MODEL_FILES = {"large-v3-turbo": "ggml-large-v3-turbo.bin"}
+MODEL_SIZES = {"large-v3-turbo": 1_624_555_275}
 _failed = False
 _failure_note = ""
 

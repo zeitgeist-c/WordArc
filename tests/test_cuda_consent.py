@@ -85,7 +85,7 @@ def test_explicit_cuda_late_failure_requires_consent():
     with mock.patch.object(stt, 'engine', return_value=gpu) as engine, \
          mock.patch.object(stt, '_read_wav', return_value=[0.1]):
         with pytest.raises(stt.CudaUnavailable, match='cublas64_12.dll'):
-            stt.transcribe('base', 'same.wav', device_preference='cuda')
+            stt.transcribe('large-v3-turbo', 'same.wav', device_preference='cuda')
     engine.assert_called_once()
 
 
@@ -95,7 +95,7 @@ def test_explicit_cuda_init_failure_does_not_silently_fallback():
          mock.patch.object(stt, '_is_installed', return_value=True), \
          mock.patch.object(stt, '_load_model', side_effect=RuntimeError('CUDA init failed')) as load:
         with pytest.raises(stt.CudaUnavailable, match='CUDA init failed'):
-            stt.engine('base', 'isolated', 'cuda')
+            stt.engine('large-v3-turbo', 'isolated', 'cuda')
     load.assert_called_once()
 
 

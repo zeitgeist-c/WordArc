@@ -116,6 +116,15 @@ def main():
     # TTS weights ride inside the frozen app; first Speak use is offline.
     for name in ("text.onnx", "sound.onnx", "decoder.onnx", "meta.json"):
         assert f"models/ema-onnx/{name}" in toc_slashes, f'missing bundled TTS weight: {name}'
+    # TinyASR Turkish-only payload rides inside the frozen app.
+    import tools.build_tinyasr as tinyasr_build
+    assert tinyasr_build.verify(), 'unverified TinyASR Turkish payload'
+    tinyasr_manifest = json.loads((tinyasr_build.DEST / 'manifest.json').read_text(encoding='utf-8'))
+    for name in tinyasr_build.FILES:
+        key = next((key for key in reader.toc
+                    if key.replace('\\', '/') == 'models/tinyasr-tr/' + name), None)
+        assert key is not None, f'missing bundled TinyASR file: {name}'
+        assert hashlib.sha256(reader.extract(key)).hexdigest() == tinyasr_manifest['files'][name], f'changed bundled TinyASR file: {name}'
     archive = reader.open_embedded_archive("PYZ.pyz")
     entry_source = compile((root / 'wordarc.py').read_bytes(), 'wordarc.py',
                            'exec', dont_inherit=True)
@@ -165,9 +174,9 @@ def main():
         assert reader.extract(key) == (root / 'assets' / 'brand' / asset).read_bytes(), 'changed brand asset'
     assert "set_recording_state" in list(constants(archive.extract("settings_ui")))
     assert "PanelTabs" in list(constants(archive.extract("settings_ui"))), "old workspace layout bundled"
-    for name in ("settings_ui", "screenshot_capture", "screenshot_editor", "ocr", "update", "theme", "worker", "localspeech", "livespeech", "cuda_runtime", "cuda_libs", "faster_whisper", "vulkan_speech", "local_stt_diagnostic", "audio_recorder", "screen_recorder", "window_targets"):
+    for name in ("settings_ui", "screenshot_capture", "screenshot_editor", "ocr", "update", "theme", "worker", "localspeech", "livespeech", "cuda_runtime", "cuda_libs", "faster_whisper", "tinyasr_speech", "vulkan_speech", "local_stt_diagnostic", "audio_recorder", "screen_recorder", "window_targets"):
         assert name in archive.toc, f"missing bundled module: {name}"
-    for name in ("brand", "brand_migration", "hotkey", "paste", "settings_ui", "screenshot_capture", "screenshot_editor", "ocr", "update", "update_diagnostic", "overlay", "localspeech", "livespeech", "vulkan_speech", "vulkan_runtime", "config", "i18n", "cuda_recovery", "cuda_runtime", "cuda_libs", "local_stt_diagnostic", "audio_recorder", "screen_recorder", "window_targets"):
+    for name in ("brand", "brand_migration", "hotkey", "paste", "settings_ui", "screenshot_capture", "screenshot_editor", "ocr", "update", "update_diagnostic", "overlay", "localspeech", "livespeech", "tinyasr_speech", "vulkan_speech", "vulkan_runtime", "config", "i18n", "cuda_recovery", "cuda_runtime", "cuda_libs", "local_stt_diagnostic", "audio_recorder", "screen_recorder", "window_targets"):
         source = compile((root / (name + '.py')).read_bytes(), name + '.py', 'exec', dont_inherit=True)
         # Code equality compares bytecode/constants recursively. marshal bytes
         # also encode incidental string interning/shared-reference identities,

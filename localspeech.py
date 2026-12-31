@@ -36,6 +36,7 @@ from dataclasses import dataclass
 
 from i18n import t
 import cuda_runtime
+import tinyasr_speech
 import vulkan_speech
 
 _log = logging.getLogger("wordarc.localspeech")
@@ -258,17 +259,16 @@ def reset_cuda_state(conf=None):
 def last_fallback_note():
     return vulkan_speech._failure_note or _last_fallback_note
 
-# The three sizes, and what each is for. Measured on the machine this was
-# written on (16 threads, no GPU) on Turkish dictation: base read a noisy take
-# without a single error, small added an invented closing sentence,
-# large-v3-turbo read it cleanly and invented nothing. The smallest Whisper size
-# is not offered because it breaks words apart ("WordArc" -> "4.projesinin"), and
-# a dictation the user has to read and fix is worse than no dictation at all.
+# Two local options: TinyASR (Turkish-only, built into the installer, ~38 MB,
+# instant offline fallback) and Whisper large-v3-turbo (multilingual, 1,5 GB
+# download). Whisper base/small were removed because TinyASR beats them on
+# Turkish dictation at a fraction of the size; large-v3-turbo remains the
+# default for hardest audio and non-Turkish languages.
+TINYASR_MODEL = tinyasr_speech.MODEL_NAME
 MODEL_CHOICES = (
-    ("base", "Systran/faster-whisper-base"),
-    ("small", "Systran/faster-whisper-small"),
     ("large-v3-turbo", "mobiuslabsgmbh/faster-whisper-large-v3-turbo"),
 )
+BUILTIN_MODELS = (TINYASR_MODEL,)
 
 # Only these make a model usable. The repository also carries the original
 # float16 weights and a PyTorch export, several times the size of the
@@ -351,33 +351,29 @@ ENGINES = (
 # "1,6 GB" in the list and "1,5 GB" underneath does not stop to wonder which is
 # right.
 EXPECTED_SIZES = {
-    "base": 147_882_941,          # 141 MB
-    "small": 486_391_123,         # 464 MB
+    TINYASR_MODEL: 40_292_662,    # ~38 MB built-in
     "large-v3-turbo": 1_620_000_000,  # 1,5 GB
 }
 
-# The same figures as the box writes them, in the interface language's decimal
-# comma, so the two places cannot drift apart. The note is what the extra
-# megabytes actually buy, measured on one hard Turkish take (50 words: a
-# product name, two acronyms, a number spelled in words, a closing question):
-#   base 43/50 at 18x realtime, small 42/50 at 9x, large-v3-turbo 43/50 at 4x
-# turbo is the safest pick on the hardest audio, not on every take — it is the
-# one that never mangled a product name into two words or added a closing
-# sentence. base is listed as quick, not as wrong: it scored the same here.
 MODEL_NOTES = {
-    "base": "quick, 141 MB",
-    "small": "middle, 464 MB",
+    TINYASR_MODEL: "Turkish only, built-in",
     "large-v3-turbo": "hardest audio, 1,5 GB",
 }
 
 
+def is_builtin(name):
+    return name in BUILTIN_MODELS
+
+
 def model_label(name):
     """(label, note) for the model box: the name and what it costs."""
+    if name == TINYASR_MODEL:
+        return "TinyASR", MODEL_NOTES[name]
     return f"Whisper {name}", MODEL_NOTES.get(name, "")
 
 
 def model_names():
-    return [name for name, _repo in MODEL_CHOICES]
+    return [name for name, _repo in MODEL_CHOICES] + list(BUILTIN_MODELS)
 
 
 def _repo(name):
@@ -431,6 +427,11 @@ def _expected_size(name):
 
 def state(name, where=None, device_preference=None):
     """What Settings shows: on disk or not, and how much room it takes."""
+    if is_builtin(name):
+        ready = tinyasr_speech.installed()
+        size = tinyasr_speech.bundled_size() if ready else 0
+        return ModelState(name, ready, size, _expected_size(name),
+                          str(tinyasr_speech.resolve_dir()) if ready else "")
     if _repo(name) is None:
         return ModelState(name, False, 0)
     if (model_backend(device_preference) == DEVICE_VULKAN or
@@ -447,8 +448,9 @@ def state(name, where=None, device_preference=None):
 
 
 def installed_size(where=None):
-    """Bytes the installed models take, for the settings summary."""
-    return sum(state(name, where).size for name in model_names()) + _dir_size(vulkan_speech.model_root(where))
+    """Bytes the downloaded models take, for the settings summary."""
+    return (sum(state(name, where).size for name, _repo in MODEL_CHOICES)
+            + _dir_size(vulkan_speech.model_root(where)))
 
 
 def model_backend(preference=None):
@@ -531,6 +533,10 @@ def _valid_download(path, row):
 
 
 def download(name, where=None, should_stop=None, on_progress=None, device_preference=None, force=False):
+    if is_builtin(name):
+        if tinyasr_speech.installed():
+            return tinyasr_speech.bundled_size()
+        _fail("The built-in TinyASR Turkish model is missing. Reinstall WordArc to get it back.")
     if model_backend(device_preference) == DEVICE_VULKAN:
         return vulkan_speech.download(name, where, should_stop, on_progress, force=force)
     # A closed window's worker may still be unwinding an HTTP read. A new
@@ -664,6 +670,8 @@ def _download_model(name, where=None, should_stop=None, on_progress=None, backen
 
 def remove(name, where=None, device_preference=None):
     """Delete a model from disk. True when something was there."""
+    if is_builtin(name):
+        return False
     if where is None:
         import speech_sources
         for kind in ("ct2", "ggml"):
@@ -715,6 +723,8 @@ def engine(name, where=None, device_preference=None):
     """
     global _model, _model_name, _model_device, _last_fallback_note, _cuda_failed
     name = name or default_model()
+    if is_builtin(name):
+        _fail("TinyASR runs in its own isolated engine and cannot be loaded directly.")
     if _repo(name) is None:
         _fail("Unknown local model: {name}", name=name)
     preference = device_preference or DEVICE_AUTO
@@ -789,6 +799,11 @@ def transcribe(name, wav_path, language="", prompt="", should_stop=None,
     """
     preference = device_preference or DEVICE_AUTO
     name = name or default_model()
+    if is_builtin(name):
+        return tinyasr_speech.transcribe(
+            wav_path, language=language, prompt=prompt,
+            should_stop=should_stop, with_segments=with_segments,
+            on_progress=on_progress)
     if _repo(name) is None:
         _fail("Unknown local model: {name}", name=name)
     use_vulkan = (preference == DEVICE_VULKAN or

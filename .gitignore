@@ -17,3 +17,5 @@ sbom.json
 native/whisper-vulkan/
 # TTS weights vendored at build time by tools/fetch_ema_models.py
 tools/vendor/
+# Rust build output of the bundled TinyASR CLI
+tools/native/tinyasr-cli/target/
