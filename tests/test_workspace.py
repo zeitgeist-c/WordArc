@@ -604,3 +604,37 @@ def test_recovered_file_starts_once_and_protects_active_work(window, tmp_path):
         assert window.file_status.text()
         start.assert_called_once_with(str(path), window.file_timestamps.isChecked(),
                                       window.file_cleanup.isChecked())
+
+
+def test_form_row_wraps_buttons_before_squeezing_their_text():
+    """A narrow card stacks buttons under the field; their text is never cut."""
+    from PyQt6.QtGui import QFontDatabase
+    from PyQt6.QtWidgets import QPushButton, QVBoxLayout, QWidget
+    import theme
+    app = QApplication.instance() or QApplication([])
+    for filename in ("segoeui.ttf", "segoeuib.ttf", "seguisb.ttf"):
+        QFontDatabase.addApplicationFont("C:/Windows/Fonts/" + filename)
+    combo = settings_ui.FitsOnScreenCombo()
+    combo.addItems(["Whisper large-v3-turbo — longest item", "TinyASR"])
+    first = QPushButton("Download")
+    second = QPushButton("Remove")
+    row = settings_ui._FormRow((combo, first, second))
+    host = QWidget()
+    layout = QVBoxLayout(host)
+    layout.addWidget(row)
+    host.setStyleSheet(theme.stylesheet(theme.palette("dark")))
+    host.resize(520, 200)
+    host.show()
+    for _ in range(4):
+        QApplication.processEvents()
+    assert first.width() >= first.sizeHint().width()
+    assert second.width() >= second.sizeHint().width()
+    assert first.y() == combo.y()
+    host.setFixedWidth(180)
+    for _ in range(4):
+        QApplication.processEvents()
+    assert first.width() >= first.sizeHint().width()
+    assert second.width() >= second.sizeHint().width()
+    assert first.y() > combo.y()
+    assert combo.width() <= row.width()
+    host.close()

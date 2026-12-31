@@ -233,7 +233,7 @@ def stylesheet(colors: Palette) -> str:
         border: 1px solid {colors.border};
         border-radius: 14px;
         margin-top: 0px;
-        padding: 36px 14px 14px 14px;
+        padding: 34px 14px 10px 14px;
         font-weight: 600;
     }}
     QGroupBox::title {{
@@ -399,7 +399,8 @@ def stylesheet(colors: Palette) -> str:
         border: 2px solid {colors.violet};
         padding: 5px 9px;
     }}
-    QComboBox, QSpinBox, QDoubleSpinBox {{ min-height: 22px; }}
+    QLineEdit, QComboBox {{ min-height: 24px; }}
+    QSpinBox, QDoubleSpinBox {{ min-height: 21px; }}
     QComboBox::drop-down {{ border: 0; width: 26px; }}
     QComboBox::down-arrow {{
         image: url("{brand_asset('chevron-down.svg').as_posix()}");

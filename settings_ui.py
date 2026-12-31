@@ -303,6 +303,325 @@ class ActionRow(QWidget):
         super().resizeEvent(event)
 
 
+def _pack_lines(widths, available, spacing):
+    """Group item indexes into lines that fit ``available`` pixels."""
+    lines = []
+    current = []
+    used = 0
+    for index, width in enumerate(widths):
+        add = width if not current else width + spacing
+        if current and used + add > available:
+            lines.append(current)
+            current, used = [index], width
+        else:
+            current.append(index)
+            used += add
+    if current:
+        lines.append(current)
+    return lines
+
+
+class _ReflowRow(QWidget):
+    """Common plumbing for rows that re-arrange themselves on width change.
+
+    Children changing visibility (a button shown for one engine only) also
+    change the row's need, so Show/Hide events are watched as well.
+    """
+
+    def __init__(self, widgets, spacing=6):
+        super().__init__()
+        self._widgets = [widget for widget in widgets if widget is not None]
+        self._spacing = spacing
+        self._mode = None
+        self._busy = False
+        self._base_min_width = {id(widget): widget.minimumWidth()
+                                for widget in self._widgets}
+        for widget in self._widgets:
+            widget.installEventFilter(self)
+
+    def _visible(self):
+        # A freshly built child with no parent yet reports hidden even though
+        # the caller never hid it; only an explicit hide after the row has
+        # adopted it takes it out of the arrangement.
+        return [widget for widget in self._widgets
+                if widget.parentWidget() is not self or not widget.isHidden()]
+
+    def _reflow(self):
+        raise NotImplementedError
+
+    def resizeEvent(self, event):
+        self._reflow()
+        super().resizeEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._reflow()
+
+    def event(self, event):
+        if event.type() == QEvent.Type.LayoutRequest:
+            self._reflow()
+        return super().event(event)
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
+            QTimer.singleShot(0, self._reflow_if_alive)
+        return super().eventFilter(watched, event)
+
+    def _reflow_if_alive(self):
+        if not sip.isdeleted(self):
+            self._reflow()
+
+
+class _FormRow(_ReflowRow):
+    """A form row that wraps instead of squeezing its controls.
+
+    Wide enough for every child's needed width, the first widget takes the
+    free width and the rest sit beside it. When it is narrower, the buttons
+    wrap below, right-aligned — the same shape the model picker rows already
+    use. If the buttons do not all fit on one line below, one that does fit
+    stays beside the first widget, so the row stays two lines instead of
+    three. Nothing is ever pushed below its text width.
+    """
+
+    def __init__(self, widgets, spacing=4):
+        super().__init__(widgets, spacing)
+        self._lines_layout = QVBoxLayout(self)
+        self._lines_layout.setContentsMargins(0, 0, 0, 0)
+        self._lines_layout.setSpacing(self._spacing)
+        self._line_layouts = []
+        self._reflow()
+
+    def _needed(self, widget):
+        """Width the widget wants beside neighbours before its text elides."""
+        if isinstance(widget, QComboBox):
+            metrics = widget.fontMetrics()
+            width = widget.sizeHint().width()
+            items = [metrics.horizontalAdvance(widget.itemText(row))
+                     for row in range(widget.count())]
+            if items:
+                width -= max(items)
+            return width + metrics.horizontalAdvance(widget.currentText())
+        return widget.minimumSizeHint().width()
+
+    @staticmethod
+    def _plan_lines(visible, widths, width, gap):
+        main, rest, rest_widths = visible[0], visible[1:], widths[1:]
+        below = _pack_lines(rest_widths, width, gap)
+        standard = [[main]] + [[rest[i] for i in line] for line in below]
+        if len(standard) <= 2:
+            return standard
+        # Buttons alone need more than one line below the field: try one
+        # that fits beside the field, the rest still wrap underneath.
+        used = min(widths[0], width)
+        inline = []
+        remaining = []
+        for widget, need in zip(rest, rest_widths):
+            if used + gap + need <= width:
+                inline.append(widget)
+                used += gap + need
+            else:
+                remaining.append(widget)
+        if not inline:
+            return standard
+        rest_below = _pack_lines(
+            [widget.minimumSizeHint().width() for widget in remaining],
+            width, gap)
+        candidate = ([[main] + inline]
+                     + [[remaining[i] for i in line] for line in rest_below])
+        return candidate if len(candidate) < len(standard) else standard
+
+    def _reflow(self):
+        if self._busy or not hasattr(self, "_lines_layout"):
+            return
+        visible = self._visible()
+        if not visible:
+            return
+        widths = [self._needed(widget) for widget in visible]
+        gap = self._spacing
+        needed = sum(widths) + gap * (len(widths) - 1)
+        width = self.width()
+        if len(visible) == 1 or width <= 0 or width >= needed:
+            lines = [list(visible)]
+        else:
+            lines = self._plan_lines(visible, widths, width, gap)
+        signature = tuple(tuple(id(w) for w in line) for line in lines)
+        if signature == self._mode:
+            return
+        self._mode = signature
+        self._busy = True
+        try:
+            while self._lines_layout.count():
+                item = self._lines_layout.takeAt(0)
+                sub = item.layout()
+                if sub is not None:
+                    while sub.count():
+                        sub.takeAt(0)
+                    sub.setParent(None)
+            self._line_layouts = []
+            for index, line in enumerate(lines):
+                row = QHBoxLayout()
+                row.setContentsMargins(0, 0, 0, 0)
+                row.setSpacing(gap)
+                if index == 0:
+                    row.addWidget(line[0], 1)
+                    for widget in line[1:]:
+                        row.addWidget(widget, 0)
+                else:
+                    row.addStretch(1)
+                    for widget in line:
+                        row.addWidget(widget, 0)
+                self._lines_layout.addLayout(row)
+                self._line_layouts.append(row)
+            # While the field shares its line, its own minimum is the text it
+            # shows, not the widest item in its list: the layout may shrink it
+            # to fit beside the buttons without squeezing them.
+            main = visible[0]
+            base = self._base_min_width.get(id(main), 0)
+            want_min = max(base, widths[0]) if len(lines[0]) > 1 else base
+            if main.minimumWidth() != want_min:
+                main.setMinimumWidth(want_min)
+            self._lines_layout.activate()
+            stacked = len(lines) > 1
+            self.setMinimumHeight(self._lines_layout.minimumSize().height()
+                                  if stacked else 0)
+        finally:
+            self._busy = False
+        self.updateGeometry()
+
+
+class _FlowRow(_ReflowRow):
+    """Buttons that keep their width and wrap to the next line when the row
+    is narrower than them all together."""
+
+    def __init__(self, widgets, spacing=8):
+        super().__init__(widgets, spacing)
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setHorizontalSpacing(self._spacing)
+        self._grid.setVerticalSpacing(self._spacing)
+        self._reflow()
+
+    def _reflow(self):
+        if self._busy or not hasattr(self, "_grid"):
+            return
+        visible = self._visible()
+        if not visible:
+            return
+        widths = [widget.minimumSizeHint().width() for widget in visible]
+        width = self.width()
+        if width <= 0:
+            lines = [list(range(len(visible)))]
+        else:
+            lines = _pack_lines(widths, width, self._spacing)
+        signature = tuple(tuple(id(visible[i]) for i in line) for line in lines)
+        if signature == self._mode:
+            return
+        self._mode = signature
+        self._busy = True
+        try:
+            while self._grid.count():
+                self._grid.takeAt(0)
+            for row, line in enumerate(lines):
+                for column, index in enumerate(line):
+                    self._grid.addWidget(visible[index], row, column)
+            spacer = max(len(line) for line in lines)
+            for column in range(max(spacer + 1, self._grid.columnCount())):
+                self._grid.setColumnStretch(column, 1 if column == spacer else 0)
+            self._grid.activate()
+            self.setMinimumHeight(self._grid.minimumSize().height() if len(lines) > 1 else 0)
+        finally:
+            self._busy = False
+        self.updateGeometry()
+
+
+class _ColumnGrid(_ReflowRow):
+    """A button grid whose column count drops until every button fits.
+
+    Five mode pills sit in three columns while the card is wide; a narrower
+    card falls back to two columns rather than squeezing the longest label.
+    """
+
+    def __init__(self, widgets, max_columns=3, spacing=6):
+        super().__init__(widgets, spacing)
+        self._max_columns = max_columns
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setSpacing(self._spacing)
+        self._reflow()
+
+    def _needed(self, visible, columns):
+        widths = [0] * columns
+        for index, widget in enumerate(visible):
+            column = index % columns
+            widths[column] = max(widths[column],
+                                 widget.minimumSizeHint().width())
+        return sum(widths) + self._spacing * (columns - 1)
+
+    def _reflow(self):
+        if self._busy or not hasattr(self, "_grid"):
+            return
+        visible = self._visible()
+        if not visible:
+            return
+        width = self.width()
+        if width <= 0:
+            columns = min(self._max_columns, len(visible))
+        else:
+            columns = 1
+            for candidate in range(min(self._max_columns, len(visible)), 0, -1):
+                if self._needed(visible, candidate) <= width:
+                    columns = candidate
+                    break
+        signature = (columns, tuple(id(widget) for widget in visible))
+        if signature == self._mode:
+            return
+        self._mode = signature
+        self._busy = True
+        try:
+            while self._grid.count():
+                self._grid.takeAt(0)
+            for index, widget in enumerate(visible):
+                self._grid.addWidget(widget, index // columns,
+                                     index % columns)
+            self._grid.activate()
+            self.setMinimumHeight(self._grid.minimumSize().height()
+                                  if columns < len(visible) else 0)
+        finally:
+            self._busy = False
+        self.updateGeometry()
+
+
+class _WrappedLabel(QLabel):
+    """A word-wrapped label whose minimum height follows its wrapped lines.
+
+    Qt gives a wrapped label a one-line minimum height, so a tight card
+    squeezed the rows above it instead of growing taller. Recomputing the
+    minimum from heightForWidth keeps the text whole and lets the enclosing
+    scroll area do the scrolling.
+    """
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setWordWrap(True)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def resizeEvent(self, event):
+        self._fit_height()
+        super().resizeEvent(event)
+
+    def setText(self, text):
+        super().setText(text)
+        self._fit_height()
+
+    def _fit_height(self):
+        if self.width() <= 0:
+            return
+        needed = self.heightForWidth(self.width()) if self.text() else 0
+        needed = max(0, needed)
+        if self.minimumHeight() != needed:
+            self.setMinimumHeight(needed)
+
+
 class WaveAccent(QWidget):
     def __init__(self):
         super().__init__()
@@ -3488,20 +3807,20 @@ class SettingsWindow(QDialog):
         choose.clicked.connect(self._select_vulkan_engine)
         self.device_row = self._label_row("Device", self._row(self.local_stt_device, scan, choose))
         stt_body.addWidget(self.device_row)
-        self.local_device_note = QLabel("")
+        self.local_device_note = _WrappedLabel()
         self.local_device_note.setObjectName("muted")
         self.local_device_note.setWordWrap(True)
         stt_body.addWidget(self.local_device_note)
-        self.local_status = QLabel("")
+        self.local_status = _WrappedLabel()
         self.local_status.setObjectName("muted")
         self.local_status.setWordWrap(True)
         stt_body.addWidget(self.local_status)
-        self.local_language_note = QLabel("")
+        self.local_language_note = _WrappedLabel()
         self.local_language_note.setObjectName("sharedAiNote")
         self.local_language_note.setWordWrap(True)
         self.local_language_note.hide()
         stt_body.addWidget(self.local_language_note)
-        self.local_privacy_note = QLabel()
+        self.local_privacy_note = _WrappedLabel()
         self.local_privacy_note.setObjectName("muted")
         self.local_privacy_note.setWordWrap(True)
         stt_body.addWidget(self.local_privacy_note)
@@ -4159,12 +4478,7 @@ class SettingsWindow(QDialog):
         )
         self.file_save_srt.setEnabled(False)
         self.file_save_srt.clicked.connect(self._save_subtitles)
-        out_row = QHBoxLayout()
-        out_row.addWidget(copy)
-        out_row.addWidget(save)
-        out_row.addWidget(self.file_save_srt)
-        out_row.addStretch(1)
-        body.addLayout(out_row)
+        body.addWidget(_FlowRow((copy, save, self.file_save_srt)))
         left = self._column([file_card])
         right = self._column([
             transcript,
@@ -4625,17 +4939,15 @@ class SettingsWindow(QDialog):
             ("tab", "Browser tab"),
             ("region", "Custom area"),
         )
-        mode_row = QWidget()
-        mode_grid = QGridLayout(mode_row)
-        mode_grid.setContentsMargins(0, 0, 0, 0)
-        mode_grid.setSpacing(6)
-        for idx, (mode_id, label) in enumerate(mode_specs):
+        mode_pills = []
+        for mode_id, label in mode_specs:
             btn = QPushButton(t(label))
             btn.setObjectName("modePill")
             btn.setCheckable(True)
             btn.clicked.connect(lambda _=False, m=mode_id: self._select_screen_mode(m))
             self.screen_rec_mode_buttons[mode_id] = btn
-            mode_grid.addWidget(btn, idx // 3, idx % 3)
+            mode_pills.append(btn)
+        mode_row = _ColumnGrid(mode_pills, max_columns=3, spacing=6)
 
         self.screen_rec_target_stack = QStackedWidget()
         self._screen_rec_mode_index = {}
@@ -5243,7 +5555,7 @@ class SettingsWindow(QDialog):
         holder = QWidget()
         layout = QVBoxLayout(holder)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+        layout.setSpacing(4)
         layout.addWidget(combo)
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
@@ -5254,14 +5566,13 @@ class SettingsWindow(QDialog):
 
     @staticmethod
     def _row(*widgets):
-        """Widgets side by side in one form row; the first one takes the space."""
-        layout = QHBoxLayout()
-        layout.setContentsMargins(0, 0, 0, 0)
-        for index, widget in enumerate(widgets):
-            layout.addWidget(widget, 1 if index == 0 else 0)
-        holder = QWidget()
-        holder.setLayout(layout)
-        return holder
+        """Widgets on one form row while they fit, stacked when they don't.
+
+        The first one takes the free width; the rest keep their own width
+        beside it, and wrap below it right-aligned once the row is narrower
+        than their minimums — never squeezed into each other.
+        """
+        return _FormRow(widgets)
 
     @staticmethod
     def _button_grid(*buttons, columns=2, single_below=400):
@@ -5301,7 +5612,7 @@ class SettingsWindow(QDialog):
         holder = QWidget()
         layout = QVBoxLayout(holder)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(3)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         caption = QLabel(t(label))
         caption.setObjectName("muted")
@@ -5316,11 +5627,15 @@ class SettingsWindow(QDialog):
         box = QGroupBox(t(title))
         box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         outer = QVBoxLayout(box)
+        # The stylesheet's padding already spaces the content from the frame
+        # and keeps it on the title's left edge; a layout margin on top of it
+        # indented the controls 11 px further and wasted the card's width.
+        outer.setContentsMargins(0, 0, 0, 0)
         # The description is the tooltip: the line itself was built here, never
         # added to a layout and thrown away on the next turn of the loop.
         box.setToolTip(t(description))
         inner = QVBoxLayout()
-        inner.setSpacing(8)
+        inner.setSpacing(6)
         inner.setAlignment(Qt.AlignmentFlag.AlignTop)
         outer.addLayout(inner)
         return box, inner
