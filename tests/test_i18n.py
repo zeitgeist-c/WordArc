@@ -74,7 +74,7 @@ UNTRANSLATED = {
 }
 
 SOURCE_FILES = ("settings_ui.py", "screenshot_capture.py", "screenshot_editor.py",
-                "wordarc.py", "meeting.py", "worker.py",
+                "wordarc.py", "meeting.py", "notes.py", "worker.py",
                 "audio.py", "filetranscribe.py", "paste.py", "api.py",
                 "localspeech.py", "engine_scan_ui.py",
                 "audio_recorder.py", "screen_recorder.py", "window_targets.py")
@@ -178,7 +178,7 @@ class TestTranslationCoverage(unittest.TestCase):
         """TOOL_PAGES is the one place a literal reaches t() unseen."""
         import settings_ui
         pages = settings_ui.SettingsWindow.TOOL_PAGES
-        self.assertEqual(len(pages), 8)
+        self.assertEqual(len(pages), 9)
         for _page_id, title, description in pages:
             self.assertIn(title, i18n.TR, title)
             self.assertIn(description, i18n.TR, description)

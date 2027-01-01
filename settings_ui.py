@@ -2,15 +2,17 @@
 
 import copy
 from datetime import datetime
+import json
 import os
+from pathlib import Path
 import logging
 import sys
 import threading
 
-from PyQt6.QtCore import (QCoreApplication, QEasingCurve, QLibraryInfo, QPoint, QPropertyAnimation, QSignalBlocker,
-                          QRect, QSize, Qt, QTimer, QEvent, QTranslator, QUrl, pyqtSignal)
+from PyQt6.QtCore import (QCoreApplication, QEasingCurve, QLibraryInfo, QPoint, QPointF, QPropertyAnimation, QSignalBlocker,
+                          QRect, QRectF, QSize, Qt, QTimer, QEvent, QTranslator, QUrl, pyqtSignal)
 from PyQt6.QtGui import (QColor, QDesktopServices, QFont, QFontMetrics,
-                         QGuiApplication, QIcon, QKeySequence, QPixmap,
+                         QGuiApplication, QIcon, QKeySequence, QPainterPath, QPixmap,
                          QShortcut, QPainter, QPen)
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6 import sip
@@ -37,6 +39,7 @@ import job_progress
 import livespeech
 import localspeech
 import media_tools
+import notes
 import overlay
 import meeting
 import screen_recorder
@@ -94,6 +97,11 @@ def _nav_icon(page_id, color=None):
             '<rect x="9" y="3" width="6" height="11" rx="3"/>'
             '<path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/>'
             '<path d="M12 18v3M8.5 21h7"/>'
+        ),
+        "notes": (
+            '<path d="M6 3h9l4 4v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/>'
+            '<path d="M14 3v5h5"/>'
+            '<path d="M8.5 12h7M8.5 16h5"/>'
         ),
         "meeting": (
             '<circle cx="9" cy="8.5" r="3"/>'
@@ -896,17 +904,176 @@ class _ShortcutRow(QFrame):
         self.setMinimumHeight(height if height >= 0 else self._layout.minimumSize().height())
 
 
+class _NoteItemDelegate(QStyledItemDelegate):
+    """Crisp full-width card row for the Notes list."""
+
+    NOTE_ROLE = Qt.ItemDataRole.UserRole + 2
+
+    def sizeHint(self, option, index):
+        return QSize(max(220, option.rect.width()), 84)
+
+    def paint(self, painter, option, index):
+        note = index.data(self.NOTE_ROLE)
+        if not isinstance(note, dict):
+            super().paint(painter, option, index)
+            return
+        colors = theme.palette()
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = QRectF(option.rect).adjusted(3, 3, -3, -3)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        if selected:
+            bg = QColor(colors.selected)
+            border = QColor(colors.primary)
+            border.setAlpha(190)
+        elif hovered:
+            bg = QColor(colors.hover)
+            border = QColor(colors.border)
+        else:
+            bg = QColor(colors.surface_alt)
+            border = QColor(colors.border)
+            border.setAlpha(115)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 10, 10)
+        painter.fillPath(path, bg)
+        painter.setPen(QPen(border, 1.0))
+        painter.drawPath(path)
+
+        # Left status glyph: done emerald check, pinned amber dot, or subtle ring
+        gx = rect.left() + 16
+        gy = rect.top() + 21
+        is_done = bool(note.get("done"))
+        is_pinned = bool(note.get("pinned"))
+        if is_done:
+            pen = QPen(QColor(colors.success), 1.9)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.drawPolyline(
+                QPointF(gx - 4.5, gy + 0.5),
+                QPointF(gx - 1.2, gy + 3.8),
+                QPointF(gx + 4.8, gy - 3.6),
+            )
+        elif is_pinned:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(colors.warning))
+            painter.drawEllipse(QPointF(gx, gy), 4.4, 4.4)
+        else:
+            painter.setPen(QPen(QColor(colors.muted), 1.35))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(gx, gy), 4.2, 4.2)
+
+        text_left = rect.left() + 32
+        right_pad = 14.0
+
+        # Timestamp (right-aligned on top row)
+        stamp = (note.get("updated_at") or note.get("created_at") or "")
+        short_stamp = ""
+        if "T" in stamp:
+            date_part, time_part = stamp.split("T", 1)
+            time_hhmm = time_part[:5]
+            today_iso = datetime.now().date().isoformat()
+            if date_part == today_iso:
+                short_stamp = time_hhmm
+            else:
+                short_stamp = f"{date_part[5:]} · {time_hhmm}"
+        meta_font = QFont(option.font)
+        meta_font.setPointSizeF(8.3)
+        meta_metrics = QFontMetrics(meta_font)
+        stamp_w = meta_metrics.horizontalAdvance(short_stamp) + 8 if short_stamp else 0
+        if short_stamp:
+            painter.setFont(meta_font)
+            painter.setPen(QColor(colors.muted))
+            painter.drawText(
+                QRectF(rect.right() - right_pad - stamp_w, rect.top() + 10, stamp_w, 22),
+                int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
+                short_stamp,
+            )
+
+        title_width = max(60.0, rect.width() - 32.0 - right_pad - stamp_w - 8.0)
+        title_font = QFont(option.font)
+        title_font.setPointSizeF(10.0)
+        title_font.setWeight(QFont.Weight.DemiBold)
+        title_font.setStrikeOut(is_done)
+        painter.setFont(title_font)
+        painter.setPen(QColor(colors.muted if is_done else colors.text))
+        title = (note.get("title") or t("Untitled note")).strip()
+        if is_pinned:
+            title = f"★ {title}"
+        title_metrics = QFontMetrics(title_font)
+        painter.drawText(
+            QRectF(text_left, rect.top() + 10, title_width, 22),
+            int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+            title_metrics.elidedText(title, Qt.TextElideMode.ElideRight, int(title_width)),
+        )
+
+        # Preview line
+        body_width = max(60.0, rect.width() - 32.0 - right_pad)
+        body_font = QFont(option.font)
+        body_font.setPointSizeF(9.0)
+        painter.setFont(body_font)
+        painter.setPen(QColor(colors.muted))
+        raw_body = " ".join((note.get("body") or "").split())
+        preview = raw_body or t("Empty note")
+        body_metrics = QFontMetrics(body_font)
+        painter.drawText(
+            QRectF(text_left, rect.top() + 33, body_width, 20),
+            int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+            body_metrics.elidedText(preview, Qt.TextElideMode.ElideRight, int(body_width)),
+        )
+
+        # Bottom row: tags (left) + duration/engine pill (right)
+        tags = note.get("tags") or []
+        tag_text = "  ".join(f"#{tg}" for tg in tags[:5])
+        dur = float(note.get("duration") or 0.0)
+        eng = (note.get("stt_engine") or "").strip()
+        badge_parts = []
+        if dur > 0:
+            mins, secs = divmod(int(dur), 60)
+            badge_parts.append(f"{mins}:{secs:02d}")
+        if eng:
+            badge_parts.append(eng)
+        badge_text = " · ".join(badge_parts)
+        badge_w = meta_metrics.horizontalAdvance(badge_text) + 8 if badge_text else 0
+        painter.setFont(meta_font)
+        if badge_text:
+            painter.setPen(QColor(colors.muted))
+            painter.drawText(
+                QRectF(rect.right() - right_pad - badge_w, rect.top() + 55, badge_w, 18),
+                int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
+                badge_text,
+            )
+        if tag_text:
+            tag_w = max(40.0, body_width - badge_w - 8.0)
+            painter.setPen(QColor(colors.violet))
+            painter.drawText(
+                QRectF(text_left, rect.top() + 55, tag_w, 18),
+                int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                meta_metrics.elidedText(tag_text, Qt.TextElideMode.ElideRight, int(tag_w)),
+            )
+        painter.restore()
+
+
 class _NavGroupDelegate(QStyledItemDelegate):
     """Draw compact section group headers above designated left-rail items."""
 
     GROUP_ROLE = Qt.ItemDataRole.UserRole + 1
+    FULL_TITLE_ROLE = Qt.ItemDataRole.UserRole + 3
     HEADER_HEIGHT = 24
+    COLLAPSED_GAP = 10
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.collapsed = False
 
     def sizeHint(self, option, index):
         size = super().sizeHint(option, index)
         group = index.data(self.GROUP_ROLE)
         if group:
-            size = QSize(size.width(), size.height() + self.HEADER_HEIGHT)
+            extra = (self.COLLAPSED_GAP if index.row() > 0 else 0) if self.collapsed else self.HEADER_HEIGHT
+            size = QSize(size.width(), size.height() + extra)
         return size
 
     def paint(self, painter, option, index):
@@ -915,6 +1082,19 @@ class _NavGroupDelegate(QStyledItemDelegate):
             super().paint(painter, option, index)
             return
         pal = theme.palette()
+        if self.collapsed:
+            if index.row() > 0:
+                painter.save()
+                painter.setPen(QColor(pal.border))
+                y_sep = option.rect.top() + self.COLLAPSED_GAP // 2
+                painter.drawLine(option.rect.left() + 8, y_sep, option.rect.right() - 8, y_sep)
+                painter.restore()
+                shifted = QStyleOptionViewItem(option)
+                shifted.rect = option.rect.adjusted(0, self.COLLAPSED_GAP, 0, 0)
+                super().paint(painter, shifted, index)
+            else:
+                super().paint(painter, option, index)
+            return
         painter.save()
         if index.row() > 0:
             painter.setPen(QColor(pal.border))
@@ -937,6 +1117,32 @@ class _NavGroupDelegate(QStyledItemDelegate):
         shifted = QStyleOptionViewItem(option)
         shifted.rect = option.rect.adjusted(0, self.HEADER_HEIGHT, 0, 0)
         super().paint(painter, shifted, index)
+
+
+class _NoteEditorDialog(QDialog):
+    """Popup editor dialog for reading, editing and managing a single note."""
+
+    closed = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("toolSettingsDialog")
+        self.setWindowTitle(t("Selected note"))
+        self.setWindowFlags(
+            Qt.WindowType.Dialog
+            | Qt.WindowType.WindowTitleHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
+        self.setMinimumSize(520, 440)
+        self.resize(640, 520)
+
+    def closeEvent(self, event):
+        self.closed.emit()
+        super().closeEvent(event)
+
+    def reject(self):
+        self.closed.emit()
+        super().reject()
 
 
 class SettingsDrawer(QDialog):
@@ -2041,6 +2247,9 @@ class SettingsWindow(QDialog):
     screen_record_cancel_requested = pyqtSignal()
     screen_record_region_pick_requested = pyqtSignal()
     video_export_requested = pyqtSignal(str, str)
+    note_record_requested = pyqtSignal()
+    note_reprocess_requested = pyqtSignal(str)
+    note_speak_requested = pyqtSignal(str)
     cancel_requested = pyqtSignal(str)
     applied = pyqtSignal()
     language_changed = pyqtSignal()
@@ -2084,6 +2293,21 @@ class SettingsWindow(QDialog):
         self.launch_command = launch_command
         self.meeting_command = meeting_command or launch_command
         self.meetings = meetings
+        self.note_store = None
+        self._note_filter = "active"
+        self._current_note_id = ""
+        self._note_loading = False
+        self._note_save_timer = QTimer(self)
+        self._note_save_timer.setSingleShot(True)
+        self._note_save_timer.setInterval(350)
+        self._note_save_timer.timeout.connect(self._flush_note_edit)
+        self._last_deleted_note = None
+        self._note_undo_timer = QTimer(self)
+        self._note_undo_timer.setSingleShot(True)
+        self._note_undo_timer.setInterval(8000)
+        self._note_undo_timer.timeout.connect(self._hide_note_undo)
+        self._note_recording_state = "idle"
+        self._sidebar_collapsed = False
         # Each provider keeps its own transcription model, so switching the
         # provider back and forth never overwrites the other one's.
         # No parent on purpose: the worker thread may still emit after this
@@ -2217,10 +2441,12 @@ class SettingsWindow(QDialog):
         for box in (self.cleanup_enabled, self.meeting_cleanup,
                     self.file_cleanup):
             box.toggled.connect(self._refresh_cleanup_all)
-        self.navigate_to("dictation")
+        self.navigate_to("notes")
 
-    # Stable tool pages in rail order (Maket A grouped navigation).
+    # Stable tool pages in rail order (Notes first as default home view).
     TOOL_PAGES = [
+        ("notes", "Notes",
+         "Quick voice notes with automatic title, cleanup and archive."),
         ("dictation", "Dictation",
          "Record, transcribe and paste spoken text."),
         ("meeting", "Meeting",
@@ -2239,7 +2465,7 @@ class SettingsWindow(QDialog):
          "Models, language, startup and appearance."),
     ]
     NAV_GROUPS = {
-        "dictation": "Writing & Voice",
+        "notes": "Writing & Voice",
         "audio_record": "Record & Screen",
         "settings": "System",
     }
@@ -2259,6 +2485,7 @@ class SettingsWindow(QDialog):
     # Each tool page header toggles that tool's contextual SettingsDrawer.
     PAGE_SETTINGS = {
         "dictation": ("dictation", "Dictation settings"),
+        "notes": ("notes", "Notes settings"),
         "meeting": ("meeting", "Meeting settings"),
         "audio_file": ("audio_file", "Audio file settings"),
         "speak": ("speak", "Speak settings"),
@@ -2280,6 +2507,7 @@ class SettingsWindow(QDialog):
         }
         builders = {
             "dictation": (self._dictation_tab, False),
+            "notes": (self._notes_tab, False),
             "meeting": (self._meeting_tab, False),
             "audio_file": (self._file_tab, False),
             "speak": (self._speak_tab, False),
@@ -2289,6 +2517,7 @@ class SettingsWindow(QDialog):
         }
         drawer_builders = {
             "dictation": self._dictation_section_cards,
+            "notes": self._notes_section_cards,
             "meeting": self._meeting_section_cards,
             "audio_file": lambda: self._audio_file_section_cards() + [self._file_rules_card()],
             "speak": self._speak_section_cards,
@@ -2298,17 +2527,20 @@ class SettingsWindow(QDialog):
         }
         self.nav = _FitHeightList()
         self.nav.setObjectName("navRail")
-        self.nav.setItemDelegate(_NavGroupDelegate(self.nav))
+        self._nav_delegate = _NavGroupDelegate(self.nav)
+        self.nav.setItemDelegate(self._nav_delegate)
         self.pages = QStackedWidget()
         self._page_index = {}
         self._rail_icons = icons
         for page_id, title, description in self.TOOL_PAGES:
-            entry = QListWidgetItem(icons[page_id], t(title))
+            label = t(title)
+            entry = QListWidgetItem(icons[page_id], label)
             entry.setData(Qt.ItemDataRole.UserRole, page_id)
+            entry.setData(_NavGroupDelegate.FULL_TITLE_ROLE, label)
             group_key = self.NAV_GROUPS.get(page_id)
             if group_key:
                 entry.setData(_NavGroupDelegate.GROUP_ROLE, t(group_key))
-            entry.setToolTip(t(description))
+            entry.setToolTip(label)
             self.nav.addItem(entry)
             if page_id == "settings":
                 body = self._settings_page()
@@ -2330,15 +2562,122 @@ class SettingsWindow(QDialog):
         self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.nav.setMaximumWidth(250)
         self._nav_icon_size = self.nav.iconSize()
-        self.nav.setMinimumWidth(self._rail_width(self.nav))
         self._refresh_audio_devices()
+
+        # Left sidebar container: collapse toggle + nav rail + standalone tool settings button
+        self.sidebar_container = QWidget()
+        self.sidebar_layout = QVBoxLayout(self.sidebar_container)
+        self.sidebar_layout.setContentsMargins(0, 0, 0, 0)
+        self.sidebar_layout.setSpacing(8)
+
+        self.sidebar_toggle_btn = QPushButton("‹")
+        self.sidebar_toggle_btn.setObjectName("headerButton")
+        self.sidebar_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sidebar_toggle_btn.setFixedHeight(28)
+        self.sidebar_toggle_btn.setToolTip(t("Collapse sidebar"))
+        self.sidebar_toggle_btn.setAccessibleName(t("Collapse sidebar"))
+        self.sidebar_toggle_btn.clicked.connect(self._toggle_sidebar_collapsed)
+        self.sidebar_layout.addWidget(self.sidebar_toggle_btn)
+
+        self.sidebar_layout.addWidget(self.nav, 0)
+
+        self.tool_settings_button = QPushButton("")
+        self.tool_settings_button.setObjectName("pageSettingsButton")
+        self.tool_settings_button.setCheckable(True)
+        self.tool_settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tool_settings_button.setMinimumHeight(38)
+        self.tool_settings_button.toggled.connect(self._on_tool_settings_toggled)
+        self.sidebar_layout.addWidget(self.tool_settings_button)
+        self.sidebar_layout.addStretch(1)
+
+        self._apply_sidebar_state(self._sidebar_collapsed)
+        self._sync_tool_settings_button()
+
         content = QWidget()
         self._nav_layout = QHBoxLayout(content)
         self._nav_layout.setContentsMargins(0, 0, 0, 0)
         self._nav_layout.setSpacing(12)
-        self._nav_layout.addWidget(self.nav, 0, Qt.AlignmentFlag.AlignTop)
+        self._nav_layout.addWidget(self.sidebar_container, 0)
         self._nav_layout.addWidget(self.pages, 1)
         return content
+
+    def _toggle_sidebar_collapsed(self):
+        self._apply_sidebar_state(not self._sidebar_collapsed)
+        self.conf["sidebar_collapsed"] = self._sidebar_collapsed
+        try:
+            self.conf.save()
+        except OSError:
+            pass
+
+    def _apply_sidebar_state(self, collapsed):
+        self._sidebar_collapsed = bool(collapsed)
+        if not hasattr(self, "sidebar_container"):
+            return
+        self._nav_delegate.collapsed = self._sidebar_collapsed
+        for row in range(self.nav.count()):
+            item = self.nav.item(row)
+            full_title = str(item.data(_NavGroupDelegate.FULL_TITLE_ROLE) or item.text())
+            item.setText("" if self._sidebar_collapsed else full_title)
+            item.setToolTip(full_title)
+        if self._sidebar_collapsed:
+            self.sidebar_toggle_btn.setText("›")
+            self.sidebar_toggle_btn.setToolTip(t("Expand sidebar"))
+            self.sidebar_toggle_btn.setAccessibleName(t("Expand sidebar"))
+            w = 56
+            self.nav.setFixedWidth(w)
+            self.sidebar_container.setFixedWidth(w)
+            self.nav.setIconSize(QSize(18, 18))
+        else:
+            self.sidebar_toggle_btn.setText("‹")
+            self.sidebar_toggle_btn.setToolTip(t("Collapse sidebar"))
+            self.sidebar_toggle_btn.setAccessibleName(t("Collapse sidebar"))
+            self.nav.setIconSize(getattr(self, "_nav_icon_size", QSize(16, 16)))
+            w = self._rail_width(self.nav)
+            self.nav.setMinimumWidth(w)
+            self.nav.setMaximumWidth(max(190, w))
+            self.sidebar_container.setMinimumWidth(w)
+            self.sidebar_container.setMaximumWidth(max(190, w))
+        # Re-evaluate item sizes cleanly
+        self.nav.doItemsLayout()
+        self.nav.updateGeometry()
+        self._sync_tool_settings_button()
+        if hasattr(self, "_nav_layout"):
+            self._reflow_navigation()
+
+    def _on_tool_settings_toggled(self, checked):
+        page_id = self.current_page()
+        drawer = getattr(self, "_drawers", {}).get(page_id)
+        if drawer is None:
+            if checked:
+                with QSignalBlocker(self.tool_settings_button):
+                    self.tool_settings_button.setChecked(False)
+            return
+        self._set_tool_drawer_open(drawer, checked)
+
+    def _sync_tool_settings_button(self):
+        btn = getattr(self, "tool_settings_button", None)
+        if btn is None:
+            return
+        page_id = self.current_page()
+        info = self.PAGE_SETTINGS.get(page_id)
+        if info is None:
+            btn.hide()
+            return
+        _section_id, button_key = info
+        label = t(button_key)
+        drawer = getattr(self, "_drawers", {}).get(page_id)
+        if self._sidebar_collapsed:
+            btn.setText("")
+            btn.setIcon(_nav_icon("settings", theme.palette().text))
+            btn.setIconSize(QSize(18, 18))
+        else:
+            btn.setIcon(QIcon())
+            btn.setText(label)
+        btn.setToolTip(label)
+        btn.setAccessibleName(label)
+        with QSignalBlocker(btn):
+            btn.setChecked(bool(drawer is not None and drawer.isVisible()))
+        btn.show()
 
     def _on_nav_changed(self, current, _previous):
         if current is None:
@@ -2348,6 +2687,7 @@ class SettingsWindow(QDialog):
         if index is None:
             return
         self.pages.setCurrentIndex(index)
+        self._sync_tool_settings_button()
         # A page is a different amount of content: re-fit so a later
         # dropdown never opens below the screen edge.
         self._fit_on_screen()
@@ -2359,7 +2699,7 @@ class SettingsWindow(QDialog):
             page_id = item.data(Qt.ItemDataRole.UserRole)
             if page_id in self._page_index:
                 return page_id
-        return "dictation"
+        return "notes"
 
     def current_section(self):
         """Stable id of the visible settings section, else None."""
@@ -2465,46 +2805,21 @@ class SettingsWindow(QDialog):
 
     def _wrap_page(self, page, description, scroll=True, settings=None,
                    drawer_cards=None, page_id=None):
-        """A tool page under its description, with a uniform settings popup."""
+        """Wrap a tool page cleanly with no description/settings header strip."""
         page.setObjectName("pageCard")
         page.setMinimumWidth(0)
         page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         container = QWidget()
         container.setObjectName("page")
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(4, 14, 4, 8)
-        layout.setSpacing(10)
-        if settings is None:
-            detail = QLabel(t(description))
-            detail.setObjectName("pageDescription")
-            detail.setWordWrap(True)
-            layout.addWidget(detail)
-        else:
-            head = QWidget()
-            head_layout = QHBoxLayout(head)
-            head_layout.setContentsMargins(0, 0, 0, 0)
-            head_layout.setSpacing(8)
-            detail = QLabel(t(description))
-            detail.setObjectName("pageDescription")
-            detail.setWordWrap(True)
-            head_layout.addWidget(detail, 1)
-            section_id, button_key = settings
-            entry = QPushButton(t(button_key))
-            entry.setObjectName("pageSettingsButton")
-            if drawer_cards is not None and page_id:
-                drawer = SettingsDrawer(t(button_key), drawer_cards, parent=self)
-                self._drawers[page_id] = drawer
-                self._drawer_buttons[page_id] = entry
-                entry.setCheckable(True)
-                entry.toggled.connect(lambda checked, d=drawer: self._set_tool_drawer_open(d, checked))
-                drawer.closed.connect(lambda b=entry: self._sync_drawer_button_closed(b))
-                drawer.save_requested.connect(self._save)
-            else:
-                entry.clicked.connect(
-                    lambda _checked=False, target=section_id:
-                    self.navigate_to("settings", target))
-            head_layout.addWidget(entry)
-            layout.addWidget(head)
+        layout.setContentsMargins(4, 4, 4, 8)
+        layout.setSpacing(8)
+        if settings is not None and drawer_cards is not None and page_id:
+            _section_id, button_key = settings
+            drawer = SettingsDrawer(t(button_key), drawer_cards, parent=self)
+            self._drawers[page_id] = drawer
+            drawer.closed.connect(self._sync_tool_settings_button)
+            drawer.save_requested.connect(self._save)
         scroller = None
         main_widget = page
         if scroll:
@@ -2521,27 +2836,21 @@ class SettingsWindow(QDialog):
 
     def _set_tool_drawer_open(self, drawer, opened):
         if opened:
-            for other_id, other in getattr(self, "_drawers", {}).items():
+            for other in getattr(self, "_drawers", {}).values():
                 if other is not drawer and other.isVisible():
-                    btn = getattr(self, "_drawer_buttons", {}).get(other_id)
-                    if btn is not None:
-                        with QSignalBlocker(btn):
-                            btn.setChecked(False)
                     other.hide()
             drawer.show()
             drawer.raise_()
             drawer.activateWindow()
         else:
             drawer.hide()
+        self._sync_tool_settings_button()
 
     def _close_all_tool_drawers(self):
-        for other_id, other in getattr(self, "_drawers", {}).items():
-            btn = getattr(self, "_drawer_buttons", {}).get(other_id)
-            if btn is not None and btn.isChecked():
-                with QSignalBlocker(btn):
-                    btn.setChecked(False)
+        for other in getattr(self, "_drawers", {}).values():
             if other.isVisible():
                 other.hide()
+        self._sync_tool_settings_button()
 
     @staticmethod
     def _sync_drawer_button_closed(button):
@@ -2615,12 +2924,9 @@ class SettingsWindow(QDialog):
         """Navigate to a tool page and open or close its settings drawer."""
         if not self.navigate_to(page_id):
             return False
-        btn = getattr(self, "_drawer_buttons", {}).get(page_id)
         drawer = getattr(self, "_drawers", {}).get(page_id)
-        if btn is not None:
-            btn.setChecked(bool(open_drawer))
-        elif drawer is not None:
-            drawer.setVisible(bool(open_drawer))
+        if drawer is not None:
+            self._set_tool_drawer_open(drawer, bool(open_drawer))
         return True
 
     def navigate_to(self, page_id, section=None):
@@ -3233,6 +3539,7 @@ class SettingsWindow(QDialog):
             icon = _nav_icon(page_id, icon_color)
             self._rail_icons[page_id] = icon
             item.setIcon(icon)
+        self._sync_tool_settings_button()
 
     def _toggle_lang(self):
         """Header language button: pick one of 13 languages from the menu, apply at once."""
@@ -3292,11 +3599,6 @@ class SettingsWindow(QDialog):
         controls around, so every widget the window keeps a reference to
         stays alive as long as the window does.
         """
-        self.shortcut = self._shortcut_box("Ctrl+Space")
-        self.shortcut_status = QLabel("")
-        self.shortcut_status.setObjectName("muted")
-        self.shortcut_status.setWordWrap(True)
-
         self.mic = FitsOnScreenCombo()
         self.mic.setProperty("searchable", True)
         self.refresh_audio_devices = QPushButton(t("Reload"))
@@ -3319,8 +3621,6 @@ class SettingsWindow(QDialog):
             ("Speech language", self.language),
             self.duck_background,
             ("Reduction", self.duck_reduction),
-            ("Shortcut", self.shortcut),
-            self.shortcut_status,
             self.cleanup_enabled,
         ])
         left = self._column([self._record_controls("dictation"), controls])
@@ -3377,6 +3677,12 @@ class SettingsWindow(QDialog):
         advanced_layout.addWidget(self.filter_hallucinations)
         recording, body = self._section_card(
             "Recording", "How long a recording may run, and what is kept.")
+        self.shortcut = self._shortcut_box("Ctrl+Space")
+        self.shortcut_status = QLabel("")
+        self.shortcut_status.setObjectName("muted")
+        self.shortcut_status.setWordWrap(True)
+        body.addWidget(self._label_row("Shortcut", self.shortcut))
+        body.addWidget(self.shortcut_status)
         body.addWidget(self._label_row("Longest recording", self.max_seconds))
         body.addWidget(self.skip_silent)
         body.addWidget(self.keep_audio)
@@ -3404,6 +3710,635 @@ class SettingsWindow(QDialog):
             self._shared_ai_note(),
         ])
         return [recording, output, cleanup]
+
+    def _notes_tab(self):
+        """Full-width Notes list with compact single-row toolbar and popup editor."""
+        wrapper = QWidget()
+        root = QVBoxLayout(wrapper)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(8)
+
+        # Single-row toolbar: compact search + filters + gap + Voice note + New note
+        toolbar_widget = QWidget()
+        toolbar_layout = QHBoxLayout(toolbar_widget)
+        toolbar_layout.setContentsMargins(0, 0, 0, 0)
+        toolbar_layout.setSpacing(6)
+
+        self.note_search = QLineEdit()
+        self.note_search.setPlaceholderText(t("Search notes…"))
+        self.note_search.setClearButtonEnabled(True)
+        self.note_search.setFixedWidth(180)
+        self.note_search.textChanged.connect(lambda _txt: self.refresh_notes())
+        toolbar_layout.addWidget(self.note_search)
+
+        self._note_filter_buttons = {}
+        for key, label in (
+            ("active", "Active"),
+            ("done", "Done"),
+            ("archive", "Archive"),
+            ("all", "All"),
+        ):
+            btn = QPushButton(t(label))
+            btn.setObjectName("modePill")
+            btn.setCheckable(True)
+            btn.setChecked(key == self._note_filter)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _checked=False, k=key: self._set_note_filter(k))
+            self._note_filter_buttons[key] = btn
+            toolbar_layout.addWidget(btn)
+
+        toolbar_layout.addStretch(1)
+
+        self.note_record_btn = QPushButton(t("Voice note"))
+        self.note_record_btn.setObjectName("primaryButton")
+        self.note_record_btn.clicked.connect(self.note_record_requested.emit)
+        self.note_new_btn = QPushButton(t("New note"))
+        self.note_new_btn.clicked.connect(self._create_blank_note)
+        toolbar_layout.addWidget(self.note_record_btn)
+        toolbar_layout.addWidget(self.note_new_btn)
+        root.addWidget(toolbar_widget)
+
+        # Safety / recovery notice (hidden unless needed)
+        self.note_alert_bar = QFrame()
+        self.note_alert_bar.setObjectName("sharedAiNote")
+        alert_layout = QHBoxLayout(self.note_alert_bar)
+        alert_layout.setContentsMargins(10, 6, 10, 6)
+        self.note_alert_label = QLabel("")
+        self.note_alert_label.setWordWrap(True)
+        alert_layout.addWidget(self.note_alert_label, 1)
+        self.note_alert_bar.hide()
+        root.addWidget(self.note_alert_bar)
+
+        # Undo delete bar (hidden by default)
+        self.note_undo_bar = QFrame()
+        self.note_undo_bar.setObjectName("sharedAiNote")
+        undo_layout = QHBoxLayout(self.note_undo_bar)
+        undo_layout.setContentsMargins(10, 6, 10, 6)
+        self.note_undo_label = QLabel(t("Note deleted."))
+        undo_layout.addWidget(self.note_undo_label, 1)
+        undo_btn = QPushButton(t("Undo"))
+        undo_btn.clicked.connect(self._undo_delete_note)
+        undo_layout.addWidget(undo_btn)
+        self.note_undo_bar.hide()
+        root.addWidget(self.note_undo_bar)
+
+        # Full-width Notes card
+        list_card = QGroupBox(t("Notes"))
+        list_layout = QVBoxLayout(list_card)
+        list_layout.setContentsMargins(10, 8, 10, 10)
+        list_layout.setSpacing(6)
+        self.note_list = QListWidget()
+        self.note_list.setItemDelegate(_NoteItemDelegate(self.note_list))
+        self.note_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.note_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.note_list.setMouseTracking(True)
+        self.note_list.itemClicked.connect(self._on_note_item_clicked)
+        self.note_list.currentItemChanged.connect(self._on_note_selected)
+        self.note_empty_label = QLabel(t("No notes here yet. Press your shortcut or click Voice note."))
+        self.note_empty_label.setObjectName("muted")
+        self.note_empty_label.setWordWrap(True)
+        self.note_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        list_layout.addWidget(self.note_list, 1)
+        list_layout.addWidget(self.note_empty_label)
+        self.note_status_label = QLabel("")
+        self.note_status_label.setObjectName("muted")
+        self.note_status_label.hide()
+        list_layout.addWidget(self.note_status_label)
+        list_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        root.addWidget(list_card, 1)
+
+        # Popup editor dialog (opened when user clicks a note or creates a new one)
+        self._note_dialog = _NoteEditorDialog(self)
+        self._note_dialog.closed.connect(self._flush_note_edit)
+        dialog_root = QVBoxLayout(self._note_dialog)
+        dialog_root.setContentsMargins(16, 14, 16, 14)
+        dialog_root.setSpacing(10)
+
+        self.note_title_edit = QLineEdit()
+        self.note_title_edit.setPlaceholderText(t("Note title"))
+        title_font = QFont(self.note_title_edit.font())
+        title_font.setPointSizeF(12.5)
+        title_font.setWeight(QFont.Weight.Bold)
+        self.note_title_edit.setFont(title_font)
+        self.note_title_edit.textChanged.connect(self._schedule_note_save)
+        dialog_root.addWidget(self.note_title_edit)
+
+        action_row = QWidget()
+        action_layout = QHBoxLayout(action_row)
+        action_layout.setContentsMargins(0, 0, 0, 0)
+        action_layout.setSpacing(6)
+        self.note_pin_btn = QPushButton(t("Pin"))
+        self.note_pin_btn.setObjectName("modePill")
+        self.note_pin_btn.setCheckable(True)
+        self.note_pin_btn.clicked.connect(self._toggle_current_note_pin)
+        self.note_done_btn = QPushButton(t("Done"))
+        self.note_done_btn.setObjectName("modePill")
+        self.note_done_btn.setCheckable(True)
+        self.note_done_btn.clicked.connect(self._toggle_current_note_done)
+        self.note_archive_btn = QPushButton(t("Archive"))
+        self.note_archive_btn.clicked.connect(self._toggle_current_note_archive)
+        self.note_delete_btn = QPushButton(t("Delete"))
+        self.note_delete_btn.setObjectName("dangerButton")
+        self.note_delete_btn.clicked.connect(self._delete_current_note)
+        action_layout.addWidget(self.note_pin_btn)
+        action_layout.addWidget(self.note_done_btn)
+        action_layout.addWidget(self.note_archive_btn)
+        action_layout.addStretch(1)
+        action_layout.addWidget(self.note_delete_btn)
+        dialog_root.addWidget(action_row)
+
+        self.note_tags_edit = QLineEdit()
+        self.note_tags_edit.setPlaceholderText(t("Tags (comma separated, e.g. work, idea)"))
+        self.note_tags_edit.textChanged.connect(self._schedule_note_save)
+        dialog_root.addWidget(self.note_tags_edit)
+
+        self.note_body_edit = QPlainTextEdit()
+        self._editor(self.note_body_edit, 220)
+        self.note_body_edit.setPlaceholderText(t("Write or dictate your note…"))
+        self.note_body_edit.textChanged.connect(self._schedule_note_save)
+        dialog_root.addWidget(self.note_body_edit, 1)
+
+        # Collapsible raw transcript section
+        self.note_raw_toggle = QPushButton("▸ " + t("Raw transcript"))
+        self.note_raw_toggle.setObjectName("linkButton")
+        self.note_raw_toggle.setCheckable(True)
+        self.note_raw_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.note_raw_toggle.toggled.connect(self._toggle_raw_transcript)
+        self.note_meta_label = QLabel("")
+        self.note_meta_label.setObjectName("muted")
+        raw_head = QHBoxLayout()
+        raw_head.setContentsMargins(0, 0, 0, 0)
+        raw_head.addWidget(self.note_raw_toggle)
+        raw_head.addStretch(1)
+        raw_head.addWidget(self.note_meta_label)
+        dialog_root.addLayout(raw_head)
+
+        self.note_raw_view = QPlainTextEdit()
+        self.note_raw_view.setReadOnly(True)
+        self._editor(self.note_raw_view, 90)
+        self.note_raw_view.hide()
+        dialog_root.addWidget(self.note_raw_view)
+
+        # Bottom utility bar
+        util_row = QWidget()
+        util_layout = QHBoxLayout(util_row)
+        util_layout.setContentsMargins(0, 0, 0, 0)
+        util_layout.setSpacing(6)
+        self.note_copy_btn = QPushButton(t("Copy"))
+        self.note_copy_btn.clicked.connect(self._copy_current_note)
+        self.note_speak_btn = QPushButton(t("Read aloud"))
+        self.note_speak_btn.clicked.connect(self._speak_current_note)
+        self.note_reprocess_btn = QPushButton(t("Reprocess"))
+        self.note_reprocess_btn.clicked.connect(self._reprocess_current_note)
+        self.note_export_md_btn = QPushButton(t("Export .md"))
+        self.note_export_md_btn.clicked.connect(self._export_current_note_md)
+        self.note_dialog_close_btn = QPushButton(t("Close"))
+        self.note_dialog_close_btn.clicked.connect(self._note_dialog.close)
+        util_layout.addWidget(self.note_copy_btn)
+        util_layout.addWidget(self.note_speak_btn)
+        util_layout.addWidget(self.note_reprocess_btn)
+        util_layout.addWidget(self.note_export_md_btn)
+        util_layout.addStretch(1)
+        util_layout.addWidget(self.note_dialog_close_btn)
+        dialog_root.addWidget(util_row)
+
+        self._note_editor_widgets = (
+            self.note_title_edit, self.note_tags_edit, self.note_body_edit,
+            self.note_pin_btn, self.note_done_btn, self.note_archive_btn,
+            self.note_delete_btn, self.note_copy_btn, self.note_speak_btn,
+            self.note_reprocess_btn, self.note_export_md_btn, self.note_raw_toggle,
+        )
+        self._set_note_editor_enabled(False)
+        return wrapper
+
+    def _notes_section_cards(self):
+        """Contextual settings drawer cards for Quick Voice Notes."""
+        recording, body = self._section_card(
+            "Shortcut and recording",
+            "Choose a key, speech engine and limits for voice notes.",
+        )
+        self.note_shortcut = self._shortcut_box(t("Not set"))
+        body.addWidget(self._label_row("Shortcut", self.note_shortcut))
+        self.note_shortcut_status = QLabel("")
+        self.note_shortcut_status.setObjectName("muted")
+        self.note_shortcut_status.setWordWrap(True)
+        body.addWidget(self.note_shortcut_status)
+
+        self.note_stt_engine = FitsOnScreenCombo()
+        self.note_stt_engine.addItem(t("Same as dictation"), "")
+        for label, value in localspeech.ENGINES:
+            self.note_stt_engine.addItem(t(label), value)
+        body.addWidget(self._label_row("Speech engine", self.note_stt_engine))
+
+        self.note_language = FitsOnScreenCombo()
+        self.note_language.addItem(t("Same as dictation"), "")
+        for label, code in LANGUAGES:
+            self.note_language.addItem(t(label), code)
+        body.addWidget(self._label_row("Speech language", self.note_language))
+
+        self.note_max_seconds = QSpinBox()
+        self.note_max_seconds.setRange(10, 3600)
+        self.note_max_seconds.setSuffix(t(" s"))
+        body.addWidget(self._label_row("Longest recording", self.note_max_seconds))
+
+        self.note_keep_audio = QCheckBox(
+            t("Keep audio files (%LOCALAPPDATA%\\WordArc\\recordings)"))
+        body.addWidget(self.note_keep_audio)
+
+        cleanup, cbody = self._section_card(
+            "Cleanup and prompt",
+            "Structure transcripts into titled, readable notes with a dedicated prompt.",
+        )
+        self.note_cleanup_enabled = QCheckBox(
+            t("Clean and structure notes with a model"))
+        cbody.addWidget(self.note_cleanup_enabled)
+
+        self.note_model = FitsOnScreenCombo()
+        self.note_model.setEditable(True)
+        self.note_model.addItems(CLEANUP_MODELS)
+        cbody.addWidget(self._label_row("Model", self.note_model))
+
+        self.note_reasoning = FitsOnScreenCombo()
+        for label, value in REASONING_LEVELS:
+            self.note_reasoning.addItem(t(label), value)
+        cbody.addWidget(self._label_row("Reasoning", self.note_reasoning))
+
+        self.note_prompt = QPlainTextEdit()
+        self._editor(self.note_prompt, 150)
+        cbody.addWidget(self._label_row("Note prompt", self.note_prompt))
+
+        reset_prompt = QPushButton(t("Reset to default"))
+        reset_prompt.clicked.connect(
+            lambda: self.note_prompt.setPlainText(cfg.default_note_prompt()))
+        cbody.addWidget(reset_prompt)
+
+        safety, sbody = self._section_card(
+            "Backup and safety",
+            "Notes are saved atomically with automatic daily snapshots outside the install folder.",
+        )
+        safety_info = QLabel(t(
+            "Stored in %LOCALAPPDATA%\\WordArc\\notes (kept across updates and uninstalls)."))
+        safety_info.setObjectName("muted")
+        safety_info.setWordWrap(True)
+        sbody.addWidget(safety_info)
+
+        backup_btn = QPushButton(t("Backup notes (JSON)"))
+        backup_btn.clicked.connect(self._backup_notes_json)
+        export_all_btn = QPushButton(t("Export all (Markdown)"))
+        export_all_btn.clicked.connect(self._export_all_notes_md)
+        restore_btn = QPushButton(t("Restore from backup"))
+        restore_btn.clicked.connect(self._restore_notes_json)
+        sbody.addWidget(backup_btn)
+        sbody.addWidget(export_all_btn)
+        sbody.addWidget(restore_btn)
+
+        return [recording, cleanup, safety]
+
+    # ---- notes helpers -------------------------------------------------
+
+    def set_note_store(self, store):
+        self.note_store = store
+        self.refresh_notes()
+
+    def _ensure_note_store(self):
+        if self.note_store is None:
+            self.note_store = notes.NoteStore()
+        return self.note_store
+
+    def set_note_recording_state(self, state):
+        self._note_recording_state = state
+        if state == "recording":
+            self.note_record_btn.setText(t("Stop and save note"))
+            self.note_record_btn.setEnabled(True)
+        elif state == "busy":
+            self.note_record_btn.setText(t("Saving note…"))
+            self.note_record_btn.setEnabled(False)
+        else:
+            self.note_record_btn.setText(t("Voice note"))
+            self.note_record_btn.setEnabled(True)
+
+    def _set_note_filter(self, key):
+        self._flush_note_edit()
+        self._note_filter = key
+        for k, btn in self._note_filter_buttons.items():
+            btn.setChecked(k == key)
+        self.refresh_notes()
+
+    def open_note(self, note_id):
+        self.navigate_to("notes")
+        store = self._ensure_note_store()
+        note = store.get(note_id)
+        if note is not None:
+            if note.get("archived"):
+                self._note_filter = "archive"
+            elif note.get("done"):
+                self._note_filter = "done"
+            else:
+                self._note_filter = "active"
+            for k, btn in self._note_filter_buttons.items():
+                btn.setChecked(k == self._note_filter)
+        self.refresh_notes(select_id=note_id)
+        if note is not None:
+            self._open_note_dialog(note_id)
+
+    def _on_note_item_clicked(self, item):
+        if item is None:
+            return
+        note_id = item.data(Qt.ItemDataRole.UserRole)
+        if note_id:
+            self._open_note_dialog(note_id)
+
+    def _open_note_dialog(self, note_id):
+        note = self._ensure_note_store().get(note_id)
+        if note is None:
+            return
+        self._load_note_into_editor(note)
+        self._note_dialog.setWindowTitle(note.get("title") or t("Selected note"))
+        self._note_dialog.show()
+        self._note_dialog.raise_()
+        self._note_dialog.activateWindow()
+
+    def refresh_notes(self, select_id=None):
+        if not hasattr(self, "note_list"):
+            return
+        store = self._ensure_note_store()
+        if store.write_blocked:
+            self.note_alert_label.setText(t(
+                "Notes file could not be recovered safely. Writes are paused to protect existing data."))
+            self.note_alert_bar.show()
+        elif store.recovered_from:
+            self.note_alert_label.setText(t(
+                "Notes recovered from backup: {path}", path=store.recovered_from))
+            self.note_alert_bar.show()
+        else:
+            self.note_alert_bar.hide()
+
+        counts = store.counts()
+        labels = {
+            "active": t("Active"),
+            "done": t("Done"),
+            "archive": t("Archive"),
+            "all": t("All"),
+        }
+        for k, btn in self._note_filter_buttons.items():
+            btn.setText(f"{labels[k]} ({counts.get(k, 0)})")
+            btn.setChecked(k == self._note_filter)
+
+        target_id = select_id if select_id is not None else self._current_note_id
+        query = self.note_search.text() if hasattr(self, "note_search") else ""
+        items = store.list_notes(status=self._note_filter, query=query)
+
+        self.note_list.blockSignals(True)
+        self.note_list.clear()
+        selected_row = -1
+        for idx, note in enumerate(items):
+            item = QListWidgetItem()
+            item.setData(Qt.ItemDataRole.UserRole, note["id"])
+            item.setData(_NoteItemDelegate.NOTE_ROLE, note)
+            self.note_list.addItem(item)
+            if note["id"] == target_id:
+                selected_row = idx
+        if selected_row < 0 and items:
+            selected_row = 0
+        if selected_row >= 0:
+            self.note_list.setCurrentRow(selected_row)
+            chosen = items[selected_row]
+            self._load_note_into_editor(chosen)
+        else:
+            self._current_note_id = ""
+            self._load_note_into_editor(None)
+        self.note_list.blockSignals(False)
+        has_items = bool(items)
+        self.note_list.setVisible(has_items)
+        self.note_empty_label.setVisible(not has_items)
+
+    def _on_note_selected(self, current, _previous):
+        self._flush_note_edit()
+        if current is None:
+            self._current_note_id = ""
+            self._load_note_into_editor(None)
+            return
+        note_id = current.data(Qt.ItemDataRole.UserRole)
+        note = self._ensure_note_store().get(note_id)
+        self._load_note_into_editor(note)
+
+    def _set_note_editor_enabled(self, enabled):
+        for w in self._note_editor_widgets:
+            w.setEnabled(enabled)
+
+    def _load_note_into_editor(self, note):
+        self._note_loading = True
+        try:
+            if note is None:
+                self._current_note_id = ""
+                self.note_title_edit.setText("")
+                self.note_tags_edit.setText("")
+                self.note_body_edit.setPlainText("")
+                self.note_raw_view.setPlainText("")
+                self.note_meta_label.setText("")
+                self.note_pin_btn.setChecked(False)
+                self.note_done_btn.setChecked(False)
+                self.note_archive_btn.setText(t("Archive"))
+                self._set_note_editor_enabled(False)
+                return
+            self._current_note_id = note["id"]
+            self.note_title_edit.setText(note.get("title", ""))
+            self.note_tags_edit.setText(", ".join(note.get("tags") or []))
+            self.note_body_edit.setPlainText(note.get("body", ""))
+            raw = note.get("raw_transcript", "")
+            self.note_raw_view.setPlainText(raw)
+            self.note_pin_btn.setChecked(bool(note.get("pinned")))
+            self.note_done_btn.setChecked(bool(note.get("done")))
+            self.note_archive_btn.setText(
+                t("Unarchive") if note.get("archived") else t("Archive"))
+            meta_parts = []
+            dur = float(note.get("duration") or 0.0)
+            if dur > 0:
+                mins, secs = divmod(int(dur), 60)
+                meta_parts.append(f"{mins}:{secs:02d}")
+            eng = (note.get("stt_engine") or "").strip()
+            if eng:
+                meta_parts.append(eng)
+            self.note_meta_label.setText(" · ".join(meta_parts))
+            self._set_note_editor_enabled(True)
+            self.note_raw_toggle.setEnabled(bool(raw))
+        finally:
+            self._note_loading = False
+
+    def _schedule_note_save(self):
+        if self._note_loading or not self._current_note_id:
+            return
+        self._note_save_timer.start()
+
+    def _flush_note_edit(self):
+        if self._note_save_timer.isActive():
+            self._note_save_timer.stop()
+        if self._note_loading or not self._current_note_id:
+            return
+        store = self._ensure_note_store()
+        updated = store.update_note(
+            self._current_note_id,
+            title=self.note_title_edit.text().strip() or t("Untitled note"),
+            tags=notes.normalize_tags(self.note_tags_edit.text()),
+            body=self.note_body_edit.toPlainText(),
+        )
+        if updated is not None:
+            for i in range(self.note_list.count()):
+                item = self.note_list.item(i)
+                if item.data(Qt.ItemDataRole.UserRole) == updated["id"]:
+                    item.setData(_NoteItemDelegate.NOTE_ROLE, updated)
+                    self.note_list.viewport().update()
+                    break
+
+    def _create_blank_note(self):
+        self._flush_note_edit()
+        store = self._ensure_note_store()
+        note = store.add_note(title=t("New note"), body="")
+        if self._note_filter not in ("active", "all"):
+            self._note_filter = "active"
+        self.refresh_notes(select_id=note["id"])
+        self._open_note_dialog(note["id"])
+        self.note_title_edit.setFocus()
+        self.note_title_edit.selectAll()
+
+    def _toggle_current_note_pin(self):
+        if not self._current_note_id:
+            return
+        self._flush_note_edit()
+        self._ensure_note_store().toggle_pin(self._current_note_id)
+        self.refresh_notes(select_id=self._current_note_id)
+
+    def _toggle_current_note_done(self):
+        if not self._current_note_id:
+            return
+        self._flush_note_edit()
+        self._ensure_note_store().toggle_done(self._current_note_id)
+        self.refresh_notes(select_id=self._current_note_id)
+
+    def _toggle_current_note_archive(self):
+        if not self._current_note_id:
+            return
+        self._flush_note_edit()
+        self._ensure_note_store().toggle_archive(self._current_note_id)
+        self.refresh_notes(select_id=self._current_note_id)
+
+    def _delete_current_note(self):
+        if not self._current_note_id:
+            return
+        self._flush_note_edit()
+        removed = self._ensure_note_store().delete_note(self._current_note_id)
+        if removed is not None:
+            self._last_deleted_note = removed
+            self.note_undo_label.setText(
+                t("Deleted: {title}", title=removed.get("title") or t("Untitled note")))
+            self.note_undo_bar.show()
+            self._note_undo_timer.start()
+        self._current_note_id = ""
+        if hasattr(self, "_note_dialog") and self._note_dialog.isVisible():
+            self._note_dialog.hide()
+        self.refresh_notes()
+
+    def _undo_delete_note(self):
+        if self._last_deleted_note is None:
+            return
+        restored = self._ensure_note_store().restore_note(self._last_deleted_note)
+        self._last_deleted_note = None
+        self._hide_note_undo()
+        if restored is not None:
+            self.refresh_notes(select_id=restored["id"])
+
+    def _hide_note_undo(self):
+        self._note_undo_timer.stop()
+        self.note_undo_bar.hide()
+
+    def _toggle_raw_transcript(self, checked):
+        arrow = "▾ " if checked else "▸ "
+        self.note_raw_toggle.setText(arrow + t("Raw transcript"))
+        self.note_raw_view.setVisible(bool(checked))
+
+    def _copy_current_note(self):
+        if not self._current_note_id:
+            return
+        self._flush_note_edit()
+        note = self._ensure_note_store().get(self._current_note_id)
+        if note is not None:
+            QGuiApplication.clipboard().setText(notes.format_note_text(note))
+            self.note_status_label.setText(t("Copied."))
+            self.note_status_label.show()
+
+    def _speak_current_note(self):
+        if not self._current_note_id:
+            return
+        self._flush_note_edit()
+        note = self._ensure_note_store().get(self._current_note_id)
+        if note is not None:
+            text = notes.format_note_text(note)
+            if text:
+                self.note_speak_requested.emit(text)
+
+    def _reprocess_current_note(self):
+        if not self._current_note_id:
+            return
+        self._flush_note_edit()
+        self.note_reprocess_requested.emit(self._current_note_id)
+
+    def _export_current_note_md(self):
+        if not self._current_note_id:
+            return
+        self._flush_note_edit()
+        note = self._ensure_note_store().get(self._current_note_id)
+        if note is None:
+            return
+        safe_name = "".join(c if c.isalnum() or c in " -_" else "_" for c in note["title"]).strip() or "note"
+        path, _ = QFileDialog.getSaveFileName(
+            self, t("Export .md"), f"{safe_name}.md", "Markdown (*.md)")
+        if not path:
+            return
+        try:
+            Path(path).write_text(notes.format_note_markdown(note), encoding="utf-8")
+            self.note_status_label.setText(t("Saved: {path}", path=path))
+        except OSError as exc:
+            warn_box(self, t("Error"), str(exc))
+
+    def _backup_notes_json(self):
+        stamp = datetime.now().date().isoformat()
+        path, _ = QFileDialog.getSaveFileName(
+            self, t("Backup notes (JSON)"), f"wordarc-notes-backup-{stamp}.json",
+            "JSON (*.json)")
+        if not path:
+            return
+        try:
+            count = self._ensure_note_store().export_json(path)
+            self.note_status_label.setText(t("Backed up {count} notes.", count=count))
+        except OSError as exc:
+            warn_box(self, t("Error"), str(exc))
+
+    def _export_all_notes_md(self):
+        stamp = datetime.now().date().isoformat()
+        path, _ = QFileDialog.getSaveFileName(
+            self, t("Export all (Markdown)"), f"wordarc-notes-{stamp}.md",
+            "Markdown (*.md)")
+        if not path:
+            return
+        try:
+            count = self._ensure_note_store().export_markdown(path)
+            self.note_status_label.setText(t("Exported {count} notes.", count=count))
+        except OSError as exc:
+            warn_box(self, t("Error"), str(exc))
+
+    def _restore_notes_json(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, t("Restore from backup"), "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            added, updated = self._ensure_note_store().import_json(path)
+            self.refresh_notes()
+            self.note_status_label.setText(
+                t("Restored: {added} added, {updated} updated.",
+                  added=added, updated=updated))
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            warn_box(self, t("Error"), str(exc))
 
     def _speak_section_cards(self):
         """The voice output cards: one home for format, speed and shortcuts.
@@ -4143,6 +5078,9 @@ class SettingsWindow(QDialog):
         ("Writing & Voice", "shortcut", "dictation", "Dictation",
          "Turns speech into text and pastes it at the cursor.",
          "dictation", "Ctrl+Space"),
+        ("Writing & Voice", "note_shortcut", "notes", "Quick note",
+         "Starts or stops a voice note recording.",
+         "notes", ""),
         ("Writing & Voice", "meeting_shortcut", "meeting", "Meeting",
          "Starts or stops a meeting recording.", "meeting", ""),
         ("Writing & Voice", "tts_shortcut", "speak", "Read selected text",
@@ -5758,6 +6696,18 @@ class SettingsWindow(QDialog):
             conf["meeting_prompt"] or cfg.default_meeting_prompt()
         )
 
+        self.note_shortcut.setCurrentText(conf.get("note_shortcut", "") or "")
+        self._select_data(self.note_stt_engine, conf.get("note_stt_engine", "") or "")
+        self._select_data(self.note_language, conf.get("note_language", "") or "")
+        self.note_max_seconds.setValue(max(10, int(conf.get("note_max_seconds", 600) or 600)))
+        self.note_keep_audio.setChecked(bool(conf.get("note_keep_audio", False)))
+        self.note_cleanup_enabled.setChecked(bool(conf.get("note_cleanup_enabled", True)))
+        self.note_model.setCurrentText(conf.get("note_model") or "gemini-3.5-flash-lite")
+        self._select_data(self.note_reasoning, conf.get("note_reasoning", "") or "")
+        self.note_prompt.setPlainText(
+            (conf.get("note_prompt", "") or "").strip() or cfg.default_note_prompt()
+        )
+
         self.file_timestamps.setChecked(conf["file_timestamps"])
         self.file_cleanup.setChecked(conf["file_cleanup"])
         self._refresh_cleanup_all()
@@ -5791,11 +6741,14 @@ class SettingsWindow(QDialog):
         self.screen_rec_dir.setText(conf.get("screen_record_directory", "") or "")
         self.screen_record_shortcut.setCurrentText(conf.get("screen_record_shortcut", "") or "")
 
+        self._apply_sidebar_state(bool(conf.get("sidebar_collapsed", False)))
         self._refresh_shortcut_status()
+        self._refresh_note_shortcut_status()
         self._refresh_meeting_shortcut_status()
         self._refresh_record_shortcut_statuses()
         self._shortcuts_refresh()
         self._load_history()
+        self.refresh_notes()
         self._load_minutes()
         self._load_audio_recordings()
         self._load_screen_recordings()
@@ -5817,6 +6770,7 @@ class SettingsWindow(QDialog):
         seen = {}
         for label, field, fallback in (
                 ("Dictation", self.shortcut, "Ctrl+Space"),
+                ("Quick note", self.note_shortcut, ""),
                 ("Meeting", self.meeting_shortcut, ""),
                 ("Screenshot", self.screenshot_shortcut, ""),
                 ("Save all screens instantly", self.all_screens_shortcut, ""),
@@ -5949,6 +6903,18 @@ class SettingsWindow(QDialog):
         conf["meeting_prompt"] = ("" if meeting_prompt == cfg.default_meeting_prompt()
                                   else meeting_prompt)
 
+        conf["note_shortcut"] = self.note_shortcut.currentText().strip()
+        conf["note_stt_engine"] = self.note_stt_engine.currentData() or ""
+        conf["note_language"] = self.note_language.currentData() or ""
+        conf["note_max_seconds"] = self.note_max_seconds.value()
+        conf["note_keep_audio"] = self.note_keep_audio.isChecked()
+        conf["note_cleanup_enabled"] = self.note_cleanup_enabled.isChecked()
+        conf["note_model"] = self.note_model.currentText().strip() or "gemini-3.5-flash-lite"
+        conf["note_reasoning"] = self.note_reasoning.currentData() or ""
+        note_prompt = self.note_prompt.toPlainText().strip()
+        conf["note_prompt"] = ("" if note_prompt == cfg.default_note_prompt()
+                               else note_prompt)
+
         conf["file_timestamps"] = self.file_timestamps.isChecked()
         conf["file_cleanup"] = self.file_cleanup.isChecked()
 
@@ -6027,7 +6993,9 @@ class SettingsWindow(QDialog):
                     self._load_history()
         self.shortcut.setCurrentText(conf["shortcut"])
         self.applied.emit()
+        self._apply_sidebar_state(bool(conf.get("sidebar_collapsed", False)))
         self._refresh_shortcut_status()
+        self._refresh_note_shortcut_status()
         self._refresh_meeting_shortcut_status()
         self._refresh_record_shortcut_statuses()
         self._shortcuts_refresh()
@@ -6109,7 +7077,18 @@ class SettingsWindow(QDialog):
         rail, layout, target = (getattr(self, "nav", None),
                                 self._nav_layout, self.pages)
         if rail is not None and layout is not None and target is not None:
-            if narrow:
+            if getattr(self, "_sidebar_collapsed", False):
+                w = 56
+                rail.setMinimumWidth(w)
+                rail.setMaximumWidth(w)
+                rail.setIconSize(QSize(18, 18))
+                rail.setMinimumHeight(0)
+                rail.setMaximumHeight(16777215)
+                rail.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+                if hasattr(self, "sidebar_container"):
+                    self.sidebar_container.setMinimumWidth(w)
+                    self.sidebar_container.setMaximumWidth(w)
+            elif narrow:
                 rail.setSizeAdjustPolicy(
                     QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
                 rail.setIconSize(QSize(16, 16))
@@ -6126,6 +7105,9 @@ class SettingsWindow(QDialog):
                 rail.setMaximumWidth(content_w)
                 rail.setMinimumHeight(content_h)
                 rail.setMaximumHeight(content_h)
+                if hasattr(self, "sidebar_container"):
+                    self.sidebar_container.setMinimumWidth(content_w)
+                    self.sidebar_container.setMaximumWidth(content_w)
                 # A stale scroll position from before the list stopped
                 # scrolling would strand rows out of view with no way
                 # back; the only valid position is the top.
@@ -6144,6 +7126,9 @@ class SettingsWindow(QDialog):
                     QAbstractScrollArea.SizeAdjustPolicy.AdjustIgnored)
                 rail.setVerticalScrollBarPolicy(
                     Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+                if hasattr(self, "sidebar_container"):
+                    self.sidebar_container.setMinimumWidth(width)
+                    self.sidebar_container.setMaximumWidth(max(190, width))
         self._reflow_settings(narrow)
 
     def _reflow_settings(self, narrow):
@@ -6820,6 +7805,9 @@ class SettingsWindow(QDialog):
         )
 
     def closeEvent(self, event):
+        self._flush_note_edit()
+        if hasattr(self, "_note_dialog") and self._note_dialog.isVisible():
+            self._note_dialog.hide()
         self._download_stop.set()
         self._close_all_tool_drawers()
         if self._engine_scan_dialog is not None:
@@ -6926,6 +7914,14 @@ class SettingsWindow(QDialog):
             t("Active shortcut: {shortcut}", shortcut=self.conf["meeting_shortcut"])
             if self.conf["meeting_shortcut"] else
             t("No shortcut set. The tray menu starts a meeting too.")
+        )
+
+    def _refresh_note_shortcut_status(self):
+        sc = self.conf.get("note_shortcut", "")
+        self.note_shortcut_status.setText(
+            t("Active shortcut: {shortcut}", shortcut=sc)
+            if sc else
+            t("No shortcut set. The tray menu and Notes page can start a note too.")
         )
 
     def _refresh_record_shortcut_statuses(self):

@@ -26,10 +26,11 @@ WARN = QColor(245, 184, 75)
 THEM = QColor(86, 204, 242)    # the other side of a meeting
 
 ASK = QColor(157, 132, 255)    # recording a command rather than a dictation
+NOTE = QColor(245, 184, 75)    # recording a quick voice note
 
-STATE_COLORS = {"recording": REC, "asking": ASK, "meeting": REC, "busy": BUSY,
-                "done": OK, "warning": WARN, "error": ERR}
-LIVE = ("recording", "asking", "meeting")
+STATE_COLORS = {"recording": REC, "asking": ASK, "meeting": REC, "note": NOTE,
+                "busy": BUSY, "done": OK, "warning": WARN, "error": ERR}
+LIVE = ("recording", "asking", "meeting", "note")
 
 # How the live level meter is drawn. Four shapes, one setting: the user picks
 # the look in Settings and every overlay follows, because they all read the
@@ -268,8 +269,10 @@ def set_theme(colors):
     OK = QColor(colors.success)
     ERR = QColor(colors.danger)
     WARN = QColor(colors.warning)
+    NOTE = QColor(colors.warning)
     STATE_COLORS = {"recording": REC, "asking": ASK, "meeting": REC,
-                    "busy": BUSY, "done": OK, "warning": WARN, "error": ERR}
+                    "note": NOTE, "busy": BUSY, "done": OK,
+                    "warning": WARN, "error": ERR}
 
 
 class Overlay(QWidget):
@@ -352,6 +355,16 @@ class Overlay(QWidget):
         self.seconds = 0.0
         self.levels = [0.0] * BARS
         self.levels2 = [0.0] * BARS
+        self._hide_timer.stop()
+        self._appear()
+
+    def show_note(self):
+        """Warm amber capsule for recording a quick voice note."""
+        self.state = "note"
+        self.message = ""
+        self.seconds = 0.0
+        self.levels = [0.0] * BARS
+        self.muted = False
         self._hide_timer.stop()
         self._appear()
 
@@ -506,7 +519,7 @@ class Overlay(QWidget):
         if self.state in LIVE:
             glow = QLinearGradient(rect.topLeft(), rect.topRight())
             left_edge = QColor(accent)
-            left_edge.setAlpha(185)
+            left_edge.setAlpha(195 if self.state == "note" else 185)
             right_edge = QColor(THEM if self.state == "meeting" else ASK)
             right_edge.setAlpha(155)
             glow.setColorAt(0.0, left_edge)
@@ -569,7 +582,26 @@ class Overlay(QWidget):
     def _draw_indicator(self, painter, accent):
         cx, cy = 25.0, self.height() / 2
         painter.setPen(Qt.PenStyle.NoPen)
-        if self.state in LIVE:
+        if self.state == "note":
+            pulse = 0.68 + 0.32 * (0.5 + 0.5 * math.sin(self._phase * 1.6))
+            outer = QColor(accent)
+            outer.setAlphaF(0.20 * pulse)
+            painter.setBrush(outer)
+            painter.drawEllipse(QPointF(cx, cy), 13.0 * pulse, 13.0 * pulse)
+            inner = QColor(accent)
+            inner.setAlphaF(0.32 * pulse)
+            painter.setBrush(inner)
+            painter.drawEllipse(QPointF(cx, cy), 9.2 * pulse, 9.2 * pulse)
+            sheet = QRectF(cx - 5.0, cy - 6.0, 10.0, 12.0)
+            pen = QPen(accent, 1.6)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(sheet, 2.0, 2.0)
+            painter.drawLine(QPointF(cx - 2.6, cy - 1.8), QPointF(cx + 2.6, cy - 1.8))
+            painter.drawLine(QPointF(cx - 2.6, cy + 1.6), QPointF(cx + 1.2, cy + 1.6))
+        elif self.state in LIVE:
             pulse = 0.64 + 0.36 * (0.5 + 0.5 * math.sin(self._phase * 1.6))
             outer = QColor(accent)
             outer.setAlphaF(0.18 * pulse)

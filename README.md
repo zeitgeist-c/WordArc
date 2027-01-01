@@ -22,6 +22,7 @@ WordArc is a Windows dictation, transcription, and capture tool. It records your
   - [8. Text selection toolbar](#8-text-selection-toolbar)
   - [9. Settings](#9-settings)
   - [10. Dark theme](#10-dark-theme)
+  - [11. Voice notes](#11-voice-notes)
 - [Install](#install)
 - [Command line](#command-line)
 - [Build from source](#build-from-source)
@@ -38,6 +39,7 @@ WordArc is a Windows dictation, transcription, and capture tool. It records your
 | Capability | Detail |
 |---|---|
 | **Push-to-talk dictation** | `Ctrl+Space` starts and stops; `Escape` discards without transcribing |
+| **Quick voice notes** | record anywhere, get a titled, cleaned note with tags — pin, archive, export to Markdown |
 | **Meeting mode** | microphone + system audio via WASAPI loopback, minutes-grade output |
 | **Audio file transcription** | any file ffmpeg can read, with timestamps and `.srt` export |
 | **Read aloud** | text-to-speech with speed and format control, saveable to a file |
@@ -203,6 +205,23 @@ Boolean options are rounded toggle switches with hover, focus and disabled state
 
 Dark, light or `System` (follows the Windows setting). Every panel, table, status colour and disabled state is drawn for both themes; the layout does not shift when you switch.
 
+### 11. Voice notes
+
+![Voice notes](./docs/screenshots/15-notes.png)
+
+![Voice notes, dark theme](./docs/screenshots/16-notes-dark.png)
+
+The first page in the left rail. Record a thought anywhere — the same global shortcut toggles a note on and off — and WordArc transcribes it, then a dedicated cleanup prompt turns the raw transcript into a titled, readable note with tags. The raw transcript stays one toggle away, so nothing the model rewrote is ever lost.
+
+- **Note list** — pinned notes first, then newest. Filter by `All`, `Pinned`, `Done`, or `Archived`; the search box matches titles, bodies, and tags.
+- **Editor** — title, tags, and body edit in place and save automatically. `Raw transcript` shows the unprocessed recording text. `Copy` copies the note; `Read aloud` speaks it.
+- **Record again** — `Reprocess` reruns the cleanup pass on the raw transcript; `New note` starts a blank note with the editor focused.
+- **Sort out** — `Pin`, `Done`, and `Archive` are one click each on the selected note; `Delete` moves it to a brief undo window before it is gone for good.
+- **Export** — the current note or the whole archive as Markdown, plus a JSON backup you can restore from.
+- **Voice notes settings** — speech engine (local or Gemini Live), model, language, cleanup prompt, recording limits, and an optional global shortcut, yours to assign instead of hunting for the Notes page.
+
+Notes are stored on this computer only, with a rolling daily backup. Nothing leaves the machine except the transcription and cleanup calls you configure, same as dictation.
+
 ---
 
 ## Install
@@ -274,6 +293,7 @@ Checks and packaging:
 wordarc.py                 tray app, CLI, single-instance IPC
 worker.py                  dictation pipeline
 meeting.py                 meeting pipeline
+notes.py                   quick voice notes: storage, parser, cleanup pipeline
 audio.py, audio_capture.py microphone and WASAPI loopback capture
 audio_recorder.py          standalone audio recorder (WAV/MP3/Opus)
 screen_recorder.py         multi-mode screen recorder and floating HUD

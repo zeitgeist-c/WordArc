@@ -105,10 +105,10 @@ class TestSettingsSmoke(unittest.TestCase):
         self.assertGreaterEqual(window.height(), 700)
         self.assertEqual([window.nav.item(index).data(Qt.ItemDataRole.UserRole)
                           for index in range(window.nav.count())],
-                         ["dictation", "meeting", "audio_file", "speak",
+                         ["notes", "dictation", "meeting", "audio_file", "speak",
                           "audio_record", "screen_record",
                           "screenshot", "settings"])
-        self.assertEqual(window.current_page(), "dictation")
+        self.assertEqual(window.current_page(), "notes")
         self.assertFalse(window.history_enabled.isChecked())
         self.assertTrue(window.start_with_windows.isChecked())
         flags = window.windowFlags()
@@ -198,7 +198,7 @@ class TestSettingsSmoke(unittest.TestCase):
                     # The walk really runs in this language, not in a
                     # reset-to-English window.
                     self.assertEqual(i18n.language(), code)
-                    self.assertEqual(window.nav.item(0).text(), t("Dictation"))
+                    self.assertEqual(window.nav.item(0).text(), t("Notes"))
                     for page_id, _t, _d in settings_ui.SettingsWindow.TOOL_PAGES:
                         self.assertTrue(window.navigate_to(page_id), (code, page_id))
                         self.app.processEvents()
@@ -258,7 +258,7 @@ class TestSettingsSmoke(unittest.TestCase):
         self.assertFalse(window.navigate_to("agent"))
         self.assertEqual(
             [window.nav.item(index).text() for index in range(window.nav.count())],
-            [t("Dictation"), t("Meeting"), t("Audio file"), t("Speak"),
+            [t("Notes"), t("Dictation"), t("Meeting"), t("Audio file"), t("Speak"),
              t("Audio recording"), t("Screen recording"),
              t("Screenshot"), t("Settings")],
         )
@@ -668,12 +668,13 @@ class TestSettingsSmoke(unittest.TestCase):
         # Daily controls stay on the page: action, status, result, history.
         for control in (window.dictation_record_button,
                         window.dictation_record_status,
-                        window.mic, window.language, window.shortcut,
+                        window.mic, window.language,
                         window.cleanup_enabled,
                         window.dictation_output, window.history):
             self.assertTrue(control.isVisibleTo(window), control)
             self.assertTrue(_fully_on_screen(window, control), control)
-        # Rare controls moved to the tool's own settings section.
+        # Rare controls and shortcut moved to the tool's own settings drawer.
+        self.assertFalse(window.shortcut.isVisibleTo(window))
         self.assertFalse(window.max_seconds.isVisibleTo(window))
         self.assertFalse(window.auto_paste.isVisibleTo(window))
         window.navigate_to("settings", "dictation")
@@ -687,6 +688,7 @@ class TestSettingsSmoke(unittest.TestCase):
         window.show()
         sizes = set()
         for page_id, _section_id, button_key in (
+                ("notes", "notes", "Notes settings"),
                 ("dictation", "dictation", "Dictation settings"),
                 ("meeting", "meeting", "Meeting settings"),
                 ("audio_file", "audio_file", "Audio file settings"),
@@ -696,20 +698,18 @@ class TestSettingsSmoke(unittest.TestCase):
                 ("screenshot", "screenshot", "Screenshot settings")):
             window.navigate_to(page_id)
             self.app.processEvents()
-            entries = window.pages.currentWidget().findChildren(
-                settings_ui.QPushButton, "pageSettingsButton")
-            self.assertEqual(len(entries), 1, page_id)
-            self.assertEqual(entries[0].text(), t(button_key))
-            self.assertTrue(_fully_on_screen(window, entries[0]), page_id)
+            entry = window.tool_settings_button
+            self.assertEqual(entry.text(), t(button_key), page_id)
+            self.assertTrue(_fully_on_screen(window, entry), page_id)
             drawer = window._drawers[page_id]
             self.assertIsInstance(drawer, settings_ui.QDialog, page_id)
             self.assertFalse(drawer.isVisible(), page_id)
-            entries[0].click()
+            entry.click()
             self.app.processEvents()
             self.assertEqual(window.current_page(), page_id)
             self.assertTrue(drawer.isVisible(), page_id)
             sizes.add((drawer.width(), drawer.height()))
-            entries[0].click()
+            entry.click()
             self.app.processEvents()
             self.assertFalse(drawer.isVisible(), page_id)
         self.assertEqual(len(sizes), 1, f"Popup sizes diverged: {sizes}")
@@ -973,7 +973,7 @@ class TestSettingsSmoke(unittest.TestCase):
         self.assertFalse([text for text in texts if "tek akışta" in text])
         self.assertEqual([l for l in labels if l.objectName() == "pageTitle"], [])
         self.assertEqual(
-            len([l for l in labels if l.objectName() == "pageDescription"]), 8)
+            len([l for l in labels if l.objectName() == "pageDescription"]), 0)
         self.assertIsNotNone(window.findChild(settings_ui.QFrame, "headerRule"))
 
     def test_settings_tab_shows_every_section(self):
@@ -1007,11 +1007,13 @@ class TestSettingsSmoke(unittest.TestCase):
             for page_id, drawer in window._drawers.items()
         }
         self.assertEqual(set(drawers.keys()), {
-            "dictation", "meeting", "audio_file", "speak",
+            "dictation", "notes", "meeting", "audio_file", "speak",
             "audio_record", "screen_record", "screenshot",
         })
         for expected in ("Recording", "Output", "Cleanup"):
             self.assertIn(t(expected), drawers["dictation"])
+        for expected in ("Shortcut and recording", "Cleanup and prompt", "Backup and safety"):
+            self.assertIn(t(expected), drawers["notes"])
         for expected in ("Recording", "Minutes", "Minutes instruction"):
             self.assertIn(t(expected), drawers["meeting"])
         for expected in ("Options", "Audio file cleanup"):
@@ -1510,8 +1512,8 @@ class TestSettingsSmoke(unittest.TestCase):
         from PyQt6.QtWidgets import QScrollArea
         window = self.window
         for page_id, _title, _desc in settings_ui.SettingsWindow.TOOL_PAGES:
-            if page_id == "speak":
-                continue  # its panels scroll inside themselves
+            if page_id in ("speak", "notes"):
+                continue  # their lists/panels scroll inside themselves
             window.navigate_to(page_id)
             page = window.pages.currentWidget()
             self.assertTrue(page.findChild(QScrollArea) is not None,
@@ -1552,7 +1554,7 @@ class TestSettingsSmoke(unittest.TestCase):
         self.assertTrue(window.navigate_to("dictation"))
         self.app.processEvents()
         drawer = window._drawers["dictation"]
-        btn = window._drawer_buttons["dictation"]
+        btn = window.tool_settings_button
         self.assertFalse(drawer.isVisible())
         self.assertFalse(btn.isChecked())
 
@@ -1618,7 +1620,7 @@ class TestTheWindowSurvivesABadAudioLibrary(unittest.TestCase):
              mock.patch.object(settings_ui.startup, "is_enabled", return_value=True):
             window = settings_ui.SettingsWindow(cfg.Config(), "wordarc toggle")
             try:
-                self.assertEqual(window.nav.count(), 8)
+                self.assertEqual(window.nav.count(), 9)
                 self.assertEqual(window.mic.count(), 1)
                 self.assertEqual(window.mic.currentData(), "")
                 self.assertTrue(window.dictation_output.isReadOnly())

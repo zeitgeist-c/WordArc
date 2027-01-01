@@ -53,6 +53,7 @@ import diagnostics  # noqa: E402
 import hotkey  # noqa: E402
 import media_tools  # noqa: E402
 import meeting  # noqa: E402
+import notes  # noqa: E402
 import paste  # noqa: E402
 import tts_ema  # noqa: E402
 from cuda_recovery import CudaRecovery  # noqa: E402
@@ -350,6 +351,8 @@ class WordArc:
         self.meeting_state = M_IDLE
         self.meeting_base = ""
         self.meeting_message = ""
+        self.note_operation = operation.OperationController()
+        self.note_state = IDLE
         self.settings_window = None
         self._settings_view = None
         self._last_dictation = ""
@@ -362,6 +365,37 @@ class WordArc:
         self.meeting_recorder = audio.MeetingRecorder()
         self._ducker = audio_duck.AudioDucker()
         self.meetings = MeetingPipeline(self.conf)
+        self.note_store = notes.NoteStore()
+        self.note_recorder = audio.Recorder()
+        self.note_pipeline = notes.NotePipeline(self.conf, self.note_store)
+        self.note_live_streamer = audio.LiveStreamer()
+        self.note_live_session = None
+        self.note_live_keys = []
+        self.note_live_start_slot = 0
+        self._note_live_generation = 0
+        self._note_live_opener = None
+        self._note_live_finisher = None
+        self._note_finishing_session = None
+        self.note_live_timer = QTimer()
+        self.note_live_timer.setInterval(200)
+        self.note_live_timer.timeout.connect(self._note_live_poll)
+        self.note_elapsed = QElapsedTimer()
+        self.note_ticker = QTimer()
+        self.note_ticker.setInterval(100)
+        self.note_ticker.timeout.connect(self._note_tick)
+        self.note_recorder.level.connect(self._on_note_level)
+        self.note_recorder.stopped.connect(self._on_note_recorded)
+        self.note_recorder.failed.connect(self._on_note_recorder_error)
+        self.note_live_streamer.chunk.connect(
+            self._on_note_live_chunk, Qt.ConnectionType.QueuedConnection)
+        self.note_live_streamer.level.connect(
+            self._on_note_level, Qt.ConnectionType.QueuedConnection)
+        self.note_live_streamer.failed.connect(self._on_note_live_stream_error)
+        self.note_pipeline.stage.connect(self._on_note_stage)
+        self.note_pipeline.finished.connect(self._on_note_finished)
+        self.note_pipeline.failed.connect(self._on_note_failed)
+        self.note_pipeline.recovered.connect(self._on_note_recovered)
+        self.note_pipeline.cancelled.connect(self._on_note_cancelled)
         self.evdev = hotkey.EvdevHotkey()
         self.cancel_hotkey = hotkey.EvdevHotkey()
 
@@ -505,6 +539,9 @@ class WordArc:
         self.cancel_action.triggered.connect(self.cancel)
         self.cancel_action.setEnabled(False)
         self.menu.addAction(self.cancel_action)
+        self.note_action = QAction(t("Quick note"), self.menu)
+        self.note_action.triggered.connect(self._toggle_note)
+        self.menu.addAction(self.note_action)
         self.menu.addSeparator()
 
         self.meeting_action = QAction(t("Record a meeting"), self.menu)
@@ -610,7 +647,8 @@ class WordArc:
     def _refresh_cancel_hotkey(self):
         # Escape must only be global while something is recording. Keeping it
         # registered while idle would swallow Escape in every other program.
-        if self.state == RECORDING or self.meeting_state == M_RECORDING:
+        if (self.state == RECORDING or self.meeting_state == M_RECORDING
+                or getattr(self, "note_state", IDLE) == RECORDING):
             self.cancel_hotkey.start({"cancel": "Escape"})
         else:
             self.cancel_hotkey.stop()
@@ -618,6 +656,8 @@ class WordArc:
     def _on_cancel_key(self, _name):
         if self.recording:
             self.cancel()
+        elif getattr(self, "note_state", IDLE) == RECORDING:
+            self.cancel_note()
         elif self.meeting_state == M_RECORDING:
             self.cancel_meeting()
 
@@ -648,6 +688,15 @@ class WordArc:
         self.meeting_action.setText(t(meeting_labels[self.meeting_state]))
         self.meeting_action.setEnabled(self.meeting_state != M_WORKING)
         self.meeting_cancel_action.setEnabled(self.meeting_state == M_RECORDING)
+        if getattr(self, "note_action", None) is not None:
+            note_labels = {
+                IDLE: "Quick note",
+                RECORDING: "Stop and save note",
+                BUSY: "Saving note…",
+            }
+            note_state = getattr(self, "note_state", IDLE)
+            self.note_action.setText(t(note_labels.get(note_state, "Quick note")))
+            self.note_action.setEnabled(note_state != BUSY)
         if getattr(self, "audio_rec_toggle_action", None) is not None:
             ar = getattr(self, "audio_recorder", None)
             ar_active = bool(ar is not None and ar.active)
@@ -695,6 +744,7 @@ class WordArc:
     def _on_hotkey(self, name):
         handlers = {
             "meeting": self._toggle_meeting,
+            "note": self._toggle_note,
             "screenshot": self._take_screenshot,
             "all_screens": self._capture_all_screens,
             "audio_record": self._toggle_audio_record,
@@ -708,6 +758,7 @@ class WordArc:
         # A hotkey that cannot register must not disturb dictation state;
         # it only names the action so the toast points at the right box.
         labels = {"toggle": t("Dictation"), "meeting": t("Meeting"),
+                  "note": t("Quick note"),
                   "screenshot": t("Screenshot"),
                   "all_screens": t("Save all screens instantly"),
                   "audio_record": t("Audio recording"),
@@ -716,6 +767,7 @@ class WordArc:
         for name, shortcut in (
                 ("toggle", self.conf.get("shortcut", "")),
                 ("meeting", self.conf.get("meeting_shortcut", "")),
+                ("note", self.conf.get("note_shortcut", "")),
                 ("screenshot", self.conf.get("screenshot_shortcut", "")),
                 ("all_screens", self.conf.get("all_screens_shortcut", "")),
                 ("audio_record", self.conf.get("audio_record_shortcut", "")),
@@ -957,7 +1009,7 @@ class WordArc:
     def start(self):
         if getattr(self, "_update_handoff_active", False):
             return
-        if self.state != IDLE:
+        if self.state != IDLE or getattr(self, "note_state", IDLE) == RECORDING:
             return
         self.dictation_operation.begin()
         if self._live_engine():
@@ -1380,7 +1432,7 @@ class WordArc:
     def start_meeting(self):
         if getattr(self, "_update_handoff_active", False):
             return
-        if self.meeting_state != M_IDLE:
+        if self.meeting_state != M_IDLE or getattr(self, "note_state", IDLE) == RECORDING:
             return
         # Dictation may already have ducked the output (both can record at
         # once): bring the level back first so the meeting hears system audio
@@ -1407,6 +1459,331 @@ class WordArc:
         self.meeting_ticker.start()
         self.overlay.show_meeting()
         self._set_meeting_state(M_RECORDING)
+
+    # ---- quick voice notes -----------------------------------------------
+
+    def _note_live_engine(self):
+        try:
+            engine = (self.conf.note_stt_engine() if hasattr(self.conf, "note_stt_engine")
+                      else self.conf.get("transcribe_engine", "cloud"))
+            return engine == "live"
+        except Exception:
+            return False
+
+    def _set_note_state(self, state):
+        self.note_state = state
+        window = getattr(self, "settings_window", None)
+        if window is not None and hasattr(window, "set_note_recording_state"):
+            window.set_note_recording_state(state)
+        self._refresh_cancel_hotkey()
+        self._refresh_tray()
+
+    def _toggle_note(self, *_):
+        if self._repeated():
+            return
+        if self.note_state == RECORDING:
+            self.stop_note()
+        elif self.note_state == IDLE:
+            self.start_note()
+
+    def start_note(self):
+        if getattr(self, "_update_handoff_active", False):
+            return
+        if self.note_state != IDLE or self.state == RECORDING or self.meeting_state == M_RECORDING:
+            return
+        self.note_operation.begin()
+        if self._note_live_engine():
+            self._start_note_live()
+            return
+        self.overlay.show_busy(t("Preparing…"))
+        max_sec = int(self.conf.get("note_max_seconds", 600) or 600)
+        self.note_recorder.start(self.conf["mic_target"], max_sec)
+        if not self.note_recorder.active:
+            self.overlay.dismiss()
+            if self.note_operation.state == operation.State.RECORDING:
+                self.note_operation.transition(operation.State.FAILED)
+                self.note_operation.transition(operation.State.IDLE)
+            return
+        self.note_elapsed.restart()
+        self.note_ticker.start()
+        self.overlay.show_note()
+        self._duck_start()
+        self._set_note_state(RECORDING)
+
+    def _start_note_live(self):
+        self._note_live_generation += 1
+        self.overlay.show_busy(t("Preparing…"))
+        keys = self.conf.gemini_keys()
+        start = self.conf.claim_api_slot(len(keys))
+        ordered = keys[start:] + keys[:start] if keys else []
+        self.note_live_keys = list(keys)
+        self.note_live_start_slot = start
+        mode = self.conf.get("live_transcription_mode", "smart") or "smart"
+        live_model = self.conf.get("live_stt_model", "") or ""
+        language = (self.conf.note_language() if hasattr(self.conf, "note_language")
+                    else self.conf.get("language", "")) or ""
+        prompt = self.conf.get("transcribe_prompt", "") or ""
+        self._note_live_opener = _LiveOpener(
+            ordered, mode,
+            generation=self._note_live_generation,
+            model=live_model,
+            language=language,
+            prompt=prompt,
+        )
+        self._note_live_opener.opened.connect(self._on_note_live_opened)
+        gen = self._note_live_generation
+        self._note_live_opener.failed.connect(
+            lambda message: self._on_note_live_open_failed(message, gen))
+        self._set_note_state(RECORDING)
+        threading.Thread(target=self._note_live_opener.run, daemon=True).start()
+
+    def _on_note_live_opened(self, session):
+        if self.note_state != RECORDING or getattr(session, "generation", None) != self._note_live_generation:
+            session.cancel()
+            return
+        self.note_live_session = session
+        max_sec = int(self.conf.get("note_max_seconds", 600) or 600)
+        self.note_live_streamer.start(self.conf["mic_target"], max_sec)
+        if not self.note_live_streamer.active:
+            session.cancel()
+            self.note_live_session = None
+            return
+        self._duck_start()
+        self.note_elapsed.restart()
+        self.note_ticker.start()
+        self.note_live_timer.start()
+        self.overlay.show_note()
+
+    def _on_note_live_open_failed(self, message, generation=None):
+        if generation is not None and generation != self._note_live_generation:
+            return
+        self._note_live_opener = None
+        self.note_ticker.stop()
+        self._on_note_failed(message, self.note_operation.operation_id)
+
+    def _on_note_live_chunk(self, pcm):
+        session = self.note_live_session
+        if session is not None:
+            session.push(pcm)
+
+    def _on_note_live_stream_error(self, message):
+        rescued = self._interrupt_capture(self.note_live_streamer, "note")
+        session, self.note_live_session = self.note_live_session, None
+        if session is not None:
+            session.cancel()
+        self.note_live_timer.stop()
+        self.note_ticker.stop()
+        if rescued:
+            message = f"{message}\n{self._rescue_note(rescued)}"
+        self._on_note_failed(message, self.note_operation.operation_id)
+
+    def _note_live_poll(self):
+        session = self.note_live_session
+        if session is None or self.note_state != RECORDING:
+            return
+        if session.error or session.limit_hit.is_set():
+            self.stop_note()
+
+    def _note_live_slot(self, session):
+        total = len(self.note_live_keys)
+        if total <= 0:
+            return 0, 0
+        index = getattr(session, "key_index", 0) or 0
+        return (self.note_live_start_slot + index) % total, total
+
+    def stop_note(self):
+        if self.note_state != RECORDING:
+            return
+        self._duck_stop()
+        self.note_ticker.stop()
+        self.note_live_timer.stop()
+        self.note_operation.transition(operation.State.PROCESSING)
+        self._set_note_state(BUSY)
+        if self.note_live_session is not None or self._note_live_opener is not None:
+            self._note_live_generation += 1
+            self.overlay.show_busy(t("Finishing note…"))
+            session, self.note_live_session = self.note_live_session, None
+            self._note_live_opener = None
+            if session is None:
+                self.note_operation.transition(operation.State.CANCELLED)
+                self.note_operation.transition(operation.State.IDLE)
+                self.overlay.dismiss()
+                self._set_note_state(IDLE)
+                return
+            result = self.note_live_streamer.stop()
+            wav_path = self.note_live_streamer.wav_path or ""
+            self.note_live_streamer.wav_path = ""
+            if result is None:
+                session.cancel()
+                slot, total = self._note_live_slot(session)
+                if total:
+                    self.conf.record_api_attempt(slot, total)
+                self.note_operation.transition(operation.State.CANCELLED)
+                self.note_operation.transition(operation.State.IDLE)
+                self.overlay.dismiss()
+                self._set_note_state(IDLE)
+                return
+            duration, rms_values, tail = result
+            if tail:
+                session.push(tail)
+            self._note_finishing_session = session
+            self._note_live_finisher = _LiveFinisher(
+                session, duration, rms_values, self.note_operation.operation_id, wav_path)
+            self._note_live_finisher.ready.connect(self._on_note_live_ready)
+            self._note_live_finisher.failed.connect(self._on_note_live_failed)
+            threading.Thread(target=self._note_live_finisher.run, daemon=True).start()
+            return
+        self.overlay.show_busy(t("Transcribing note…"))
+        self.note_recorder.stop()
+
+    def _on_note_live_ready(self, text, duration, rms_values, operation_id, wav_path=""):
+        if not self.note_operation.accepts(operation_id):
+            self._keep_interrupted(wav_path, "note", cancelled=True)
+            return
+        self._note_live_finisher = None
+        session, self._note_finishing_session = self._note_finishing_session, None
+        slot, total = self._note_live_slot(session)
+        if total:
+            self.conf.record_api_success(slot, total)
+        self.note_pipeline.run_transcript(
+            text, duration, rms_values, operation_id,
+            start_slot=self.note_live_start_slot,
+            wav_path=wav_path or None,
+        )
+
+    def _on_note_live_failed(self, message, operation_id, wav_path=""):
+        if not self.note_operation.accepts(operation_id):
+            self._keep_interrupted(wav_path, "note")
+            return
+        self._note_live_finisher = None
+        session, self._note_finishing_session = self._note_finishing_session, None
+        rescued = self._keep_interrupted(wav_path, "note")
+        slot, total = self._note_live_slot(session)
+        if total:
+            self.conf.record_api_attempt(slot, total)
+        if rescued:
+            message = f"{message}\n{self._rescue_note(rescued)}"
+        self._on_note_failed(message, operation_id)
+
+    def cancel_note(self):
+        if self.note_state != RECORDING:
+            return
+        self._duck_stop()
+        self.note_ticker.stop()
+        self.note_live_timer.stop()
+        self._note_live_generation += 1
+        self._note_live_opener = None
+        self._note_live_finisher = None
+        session, self.note_live_session = self.note_live_session, None
+        if session is not None:
+            session.cancel()
+            self._interrupt_capture(self.note_live_streamer, "note", cancelled=True)
+        else:
+            self._interrupt_capture(self.note_recorder, "note", cancelled=True)
+        self._note_finishing_session = None
+        self.note_operation.transition(operation.State.CANCELLED)
+        self.note_operation.transition(operation.State.IDLE)
+        if self.overlay.state == "note":
+            self.overlay.dismiss()
+        self._set_note_state(IDLE)
+
+    def _on_note_level(self, level):
+        if self.note_state == RECORDING:
+            self.overlay.push_level(level)
+
+    def _note_tick(self):
+        capture = self.note_live_streamer if self.note_live_session is not None else self.note_recorder
+        capture.check_input()
+        if self.note_state != RECORDING:
+            return
+        seconds = self.note_elapsed.elapsed() / 1000.0
+        self.overlay.set_seconds(seconds)
+        if self.note_live_session is not None and self.note_live_session.limit_hit.is_set():
+            self.stop_note()
+            return
+        max_sec = int(self.conf.get("note_max_seconds", 600) or 600)
+        if seconds >= max_sec:
+            self.stop_note()
+
+    def _on_note_recorded(self, path, duration, rms_values):
+        self.note_pipeline.run(path, duration, rms_values, self.note_operation.operation_id)
+
+    def _on_note_recorder_error(self, message):
+        self._duck_stop()
+        self.note_ticker.stop()
+        self._on_note_failed(message, self.note_operation.operation_id)
+
+    def _on_note_stage(self, message, _operation_id):
+        self.overlay.show_busy(message)
+
+    def _on_note_finished(self, note, warning, _operation_id):
+        if self.note_operation.state in (operation.State.RECORDING, operation.State.PROCESSING):
+            self.note_operation.transition(operation.State.COMPLETED)
+            self.note_operation.transition(operation.State.IDLE)
+        self._set_note_state(IDLE)
+        title = note.get("title") or t("Untitled note")
+        if warning:
+            self.overlay.show_warning(t("Note saved (raw): {title}", title=title), 6000)
+        else:
+            self.overlay.show_done(t("Note saved: {title}", title=title), 3500)
+
+        window = getattr(self, "settings_window", None)
+        if window is not None and hasattr(window, "refresh_notes"):
+            window.refresh_notes(select_id=note.get("id"))
+
+        def _open_note():
+            self.open_settings()
+            if getattr(self, "settings_window", None) is not None:
+                self.settings_window.open_note(note.get("id"))
+
+        def _copy_note():
+            paste.copy(notes.format_note_text(note))
+
+        body_preview = warning or ((note.get("body") or "").strip()[:140])
+        display = f"{title}\n{body_preview}".strip() if body_preview else title
+        self.tray.notify(
+            t("Notes"),
+            display,
+            key=f"note-{note.get('id', '')}",
+            warning=bool(warning),
+            timeout=10000,
+            actions=[(t("Open"), _open_note), (t("Copy"), _copy_note)],
+        )
+
+    def _on_note_failed(self, message, _operation_id):
+        if self.note_operation.state in (operation.State.RECORDING, operation.State.PROCESSING):
+            self.note_operation.transition(operation.State.FAILED)
+            self.note_operation.transition(operation.State.IDLE)
+        self._set_note_state(IDLE)
+        self.overlay.show_error(message, 6000)
+        self.tray.notify(t("Notes"), message, warning=True, timeout=10000)
+
+    def _on_note_recovered(self, _path, _operation_id):
+        pass
+
+    def _on_note_cancelled(self, _operation_id):
+        if self.note_operation.state in (operation.State.RECORDING, operation.State.PROCESSING):
+            self.note_operation.transition(operation.State.CANCELLED)
+            self.note_operation.transition(operation.State.IDLE)
+        self._set_note_state(IDLE)
+        self.overlay.dismiss()
+
+    def _reprocess_note(self, note_id):
+        if self.note_pipeline.busy:
+            self.tray.notify(t("Notes"), t("A note is already being processed."), warning=True, timeout=5000)
+            return
+        note = self.note_store.get(note_id)
+        if note is None:
+            return
+        self.note_operation.begin()
+        self.note_operation.transition(operation.State.PROCESSING)
+        self._set_note_state(BUSY)
+        self.overlay.show_busy(t("Organising note…"))
+        self.note_pipeline.reprocess(
+            note_id,
+            note.get("raw_transcript") or note.get("body") or "",
+            self.note_operation.operation_id,
+        )
 
     def stop_meeting(self):
         if self.meeting_state != M_RECORDING:
@@ -2068,6 +2445,8 @@ class WordArc:
     def _window_cancel(self, kind):
         if kind == "dictation":
             self.cancel()
+        elif kind == "note":
+            self.cancel_note()
         else:
             self.cancel_meeting()
 
@@ -2396,6 +2775,14 @@ class WordArc:
                 self._on_shortcut_capture)
             self.settings_window.set_dictation_result(self._last_dictation)
             self._sync_workspace()
+            self.settings_window.note_record_requested.connect(
+                self._toggle_note)
+            self.settings_window.note_reprocess_requested.connect(
+                self._reprocess_note)
+            self.settings_window.note_speak_requested.connect(
+                self._read_text)
+            if hasattr(self.settings_window, "set_note_store") and getattr(self, "note_store", None) is not None:
+                self.settings_window.set_note_store(self.note_store)
             self.settings_window.applied.connect(self._apply_settings)
             self.settings_window.language_changed.connect(self._reopen_settings)
             self.settings_window.finished.connect(self._settings_closed)
@@ -2539,6 +2926,8 @@ class WordArc:
             "speak": self.conf.get("tts_shortcut", ""),
             "speak_stop": self.conf.get("tts_stop_shortcut", ""),
         }
+        if self.conf.get("note_shortcut"):
+            bindings["note"] = self.conf["note_shortcut"]
         if self.conf.get("audio_record_shortcut"):
             bindings["audio_record"] = self.conf["audio_record_shortcut"]
         if self.conf.get("screen_record_shortcut"):
