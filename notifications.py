@@ -2,8 +2,8 @@
 from PyQt6.QtCore import QPointF, QSize, Qt, QTimer
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QTextDocument
 from PyQt6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
-                             QProgressBar, QPushButton, QSystemTrayIcon,
-                             QTextEdit, QVBoxLayout, QWidget)
+                             QProgressBar, QPushButton, QSizePolicy,
+                             QSystemTrayIcon, QTextEdit, QVBoxLayout, QWidget)
 
 from brand import BRAND
 from i18n import t
@@ -194,6 +194,12 @@ class Notice(QFrame):
         self.title.setTextFormat(Qt.TextFormat.RichText)
         self.title.setMinimumWidth(0)
         header.addWidget(self.title, 1)
+        self.countdown_label = QLabel()
+        self.countdown_label.setObjectName("countdown")
+        self.countdown_label.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.countdown_label.hide()
+        header.addWidget(self.countdown_label, 0, Qt.AlignmentFlag.AlignVCenter)
         self.dismiss_button = _DismissButton()
         self.dismiss_button.setFixedSize(24, 24)
         self.dismiss_button.clicked.connect(self.close)
@@ -215,11 +221,7 @@ class Notice(QFrame):
 
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 0, 0, 0)
-        footer.setSpacing(8)
-        self.countdown_label = QLabel()
-        self.countdown_label.setObjectName("countdown")
-        self.countdown_label.hide()
-        footer.addWidget(self.countdown_label)
+        footer.setSpacing(7)
         footer.addStretch(1)
         self.buttons = QHBoxLayout()
         self.buttons.setContentsMargins(0, 0, 0, 0)
@@ -265,7 +267,7 @@ class Notice(QFrame):
             QLabel#countdown {{
                 color: {p.muted};
                 background: transparent;
-                font: 500 12px {_FONT};
+                font: 500 11.5px {_FONT};
                 border: none;
             }}
             QTextEdit {{
@@ -302,8 +304,8 @@ class Notice(QFrame):
             QPushButton {{
                 background: transparent;
                 color: {p.text};
-                font: 600 13px {_FONT};
-                padding: 5px 13px;
+                font: 600 12.5px {_FONT};
+                padding: 5px 11px;
                 border: 1px solid {p.border};
                 border-radius: 8px;
                 min-height: 0;
@@ -447,6 +449,10 @@ class Notice(QFrame):
             ):
                 button.setObjectName("primaryAction")
             button.clicked.connect(lambda _, fn=callback: self._act(fn))
+            button.ensurePolished()
+            min_w = button.fontMetrics().horizontalAdvance(label) + 26
+            button.setMinimumWidth(min_w)
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             self.buttons.addWidget(button)
             button.setFixedHeight(34)
             button.show()
@@ -457,7 +463,7 @@ class Notice(QFrame):
         self.timeout = int(timeout or 0)
         self._remaining_ms = self.timeout
         self._sync_countdown_ui()
-        self._footer_widget.setVisible(self.buttons.count() > 0 or bool(self.timeout))
+        self._footer_widget.setVisible(self.buttons.count() > 0)
         self.tray.arrange()
 
     def refresh_body(self, text: str) -> None:
@@ -467,8 +473,23 @@ class Notice(QFrame):
         self.tray.arrange()
 
     def fit(self, area):
-        min_for_buttons = self.buttons.minimumSize().width() + (120 if self.timeout else 36)
-        width = min(max(360, min_for_buttons), max(240, area.width() - 24))
+        btn_widths = []
+        for idx in range(self.buttons.count()):
+            widget = self.buttons.itemAt(idx).widget()
+            if widget is not None:
+                widget.ensurePolished()
+                txt_w = widget.fontMetrics().horizontalAdvance(widget.text()) + 26
+                btn_widths.append(max(widget.sizeHint().width(), widget.minimumWidth(), txt_w))
+        gaps = max(0, len(btn_widths) - 1) * max(0, self.buttons.spacing())
+        req_footer = (sum(btn_widths) + gaps + 32) if btn_widths else 0
+
+        title_plain = " / ".join(p for p in getattr(self, "_raw_heading", ()) if p)
+        title_w = self.title.fontMetrics().horizontalAdvance(title_plain) + 12
+        cd_w = (self.countdown_label.fontMetrics().horizontalAdvance(
+            t("Closes in {seconds} s", seconds=max(1, (self.timeout + 999) // 1000))) + 10) if self.timeout else 0
+        req_header = title_w + cd_w + 24 + 48
+
+        width = min(max(360, req_footer, req_header), max(300, area.width() - 24))
         self.setFixedWidth(width)
         # A hidden QTextEdit lays out at its default width until first show.
         # Measure once at the final viewport width before anchoring the card.
@@ -481,7 +502,7 @@ class Notice(QFrame):
             self._text_height = max(24, int(doc.size().height()) + 4)
             self._measured_width = width
         self.body.setFixedHeight(min(self._text_height, 300, max(60, area.height() // 3)))
-        has_footer = self.buttons.count() > 0 or bool(self.timeout)
+        has_footer = self.buttons.count() > 0
         self._footer_widget.setVisible(has_footer)
         row = (34 + 8) if has_footer else 0
         if not self.progress.isHidden():

@@ -565,3 +565,44 @@ def test_update_protocol_handles_installer_poll_oserror(tmp_path):
     assert proto.run_transaction(job, folder, host, sleep=lambda _: None) is False
     state = proto.read_state(folder)
     assert state["stage"] == "failed"
+
+
+def test_countdown_in_header_and_no_button_clipping_all_languages(controller):
+    import i18n
+    from PyQt6.QtCore import QRect
+    area = QRect(0, 0, 1366, 768)
+    pairs = [
+        ("Dictation", ("Open the folder", "Transcribe recording")),
+        ("Screen recording", ("Open video", "Open the folder")),
+        ("Update available", ("Download and install", "Close")),
+        ("Notes", ("Open", "Copy")),
+    ]
+    prev_lang = i18n.language()
+    try:
+        for code, _name in i18n.LANGUAGES:
+            i18n.set_language(code)
+            for title_key, btn_keys in pairs:
+                card = controller.tray.notify(
+                    i18n.t(title_key),
+                    "Sample notification message.",
+                    actions=[(i18n.t(k), lambda: None) for k in btn_keys],
+                    timeout=15000,
+                    warning=(title_key == "Dictation"),
+                )
+                card.fit(area)
+                card.show()
+                QApplication.processEvents()
+                # Countdown sits in the header row, to the left of the close button.
+                assert card.countdown_label.isVisible()
+                assert card.countdown_label.y() < card.body.y()
+                assert card.countdown_label.x() + card.countdown_label.width() <= card.dismiss_button.x() + 2
+                # Every action button fits its own text width cleanly.
+                for btn in card.findChildren(QPushButton):
+                    if btn.objectName() == "dismiss":
+                        continue
+                    need = btn.fontMetrics().horizontalAdvance(btn.text()) + 20
+                    assert btn.width() >= need, f"{code}/{title_key}: {btn.text()} {btn.width()}<{need}"
+                card.close()
+                QApplication.processEvents()
+    finally:
+        i18n.set_language(prev_lang)

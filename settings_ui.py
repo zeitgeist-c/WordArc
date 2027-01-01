@@ -515,7 +515,8 @@ class _FlowRow(_ReflowRow):
         visible = self._visible()
         if not visible:
             return
-        widths = [widget.minimumSizeHint().width() for widget in visible]
+        widths = [max(widget.minimumSizeHint().width(), widget.minimumWidth())
+                  for widget in visible]
         width = self.width()
         if width <= 0:
             lines = [list(range(len(visible)))]
@@ -592,8 +593,9 @@ class _ColumnGrid(_ReflowRow):
                 self._grid.addWidget(widget, index // columns,
                                      index % columns)
             self._grid.activate()
-            self.setMinimumHeight(self._grid.minimumSize().height()
-                                  if columns < len(visible) else 0)
+            self.setMinimumHeight(
+                max(self._grid.minimumSize().height(), self._grid.sizeHint().height())
+                if columns < len(visible) else 0)
         finally:
             self._busy = False
         self.updateGeometry()
@@ -880,7 +882,10 @@ class _ShortcutRow(QFrame):
         self._controls.addWidget(link, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self._layout.addWidget(label, 1)
         self._layout.addLayout(self._controls)
+        self._label = label
         self._link = link
+        self._field = field
+        self._clear = clear
 
     def resizeEvent(self, event):
         horizontal = QBoxLayout.Direction.LeftToRight
@@ -898,10 +903,32 @@ class _ShortcutRow(QFrame):
         return super().event(event)
 
     def _fit_height(self):
-        # The enclosing scroller can otherwise allocate only the unwrapped
-        # height after the controls move below the description.
-        height = self._layout.totalHeightForWidth(self.width())
-        self.setMinimumHeight(height if height >= 0 else self._layout.minimumSize().height())
+        # Compute wrapped height explicitly so QBoxLayout never clips multi-line
+        # descriptions or squeezes the key box underneath them.
+        margins = self._layout.contentsMargins()
+        inner_w = max(80, self.width() - margins.left() - margins.right())
+        spacing = self._layout.spacing()
+        lbl_h = self._label.sizeHint().height()
+        if self._label.hasHeightForWidth():
+            lbl_h = max(lbl_h, self._label.heightForWidth(inner_w))
+        key_h = max(self._field.sizeHint().height(), self._clear.sizeHint().height(), 32)
+        link_h = max(self._link.sizeHint().height(), 32)
+        if self._controls.direction() == QBoxLayout.Direction.TopToBottom:
+            ctrl_h = key_h + self._controls.spacing() + link_h
+        else:
+            ctrl_h = max(key_h, link_h)
+        if self._layout.direction() == QBoxLayout.Direction.TopToBottom:
+            height = margins.top() + margins.bottom() + lbl_h + spacing + ctrl_h + 6
+        else:
+            height = margins.top() + margins.bottom() + max(lbl_h, ctrl_h) + 4
+        # The enclosing drawer stacks these rows in a scrolling column grid;
+        # that grid can allocate only the row's minimumHeight when it
+        # reflows to a single column, so never reserve less than what the
+        # box layout itself needs for the current directions at this width.
+        height = max(height, self._layout.totalHeightForWidth(self.width()))
+        if self.minimumHeight() != height:
+            self.setMinimumHeight(height)
+            self.updateGeometry()
 
 
 class _NoteItemDelegate(QStyledItemDelegate):
@@ -3718,20 +3745,15 @@ class SettingsWindow(QDialog):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
 
-        # Single-row toolbar: compact search + filters + gap + Voice note + New note
-        toolbar_widget = QWidget()
-        toolbar_layout = QHBoxLayout(toolbar_widget)
-        toolbar_layout.setContentsMargins(0, 0, 0, 0)
-        toolbar_layout.setSpacing(6)
-
+        # Responsive toolbar: stays on one row on wide windows, wraps cleanly on narrow windows.
         self.note_search = QLineEdit()
         self.note_search.setPlaceholderText(t("Search notes…"))
         self.note_search.setClearButtonEnabled(True)
-        self.note_search.setFixedWidth(180)
+        self.note_search.setFixedWidth(175)
         self.note_search.textChanged.connect(lambda _txt: self.refresh_notes())
-        toolbar_layout.addWidget(self.note_search)
 
         self._note_filter_buttons = {}
+        toolbar_items = [self.note_search]
         for key, label in (
             ("active", "Active"),
             ("done", "Done"),
@@ -3742,20 +3764,22 @@ class SettingsWindow(QDialog):
             btn.setObjectName("modePill")
             btn.setCheckable(True)
             btn.setChecked(key == self._note_filter)
+            btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _checked=False, k=key: self._set_note_filter(k))
             self._note_filter_buttons[key] = btn
-            toolbar_layout.addWidget(btn)
-
-        toolbar_layout.addStretch(1)
+            toolbar_items.append(btn)
 
         self.note_record_btn = QPushButton(t("Voice note"))
         self.note_record_btn.setObjectName("primaryButton")
+        self.note_record_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.note_record_btn.clicked.connect(self.note_record_requested.emit)
         self.note_new_btn = QPushButton(t("New note"))
+        self.note_new_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.note_new_btn.clicked.connect(self._create_blank_note)
-        toolbar_layout.addWidget(self.note_record_btn)
-        toolbar_layout.addWidget(self.note_new_btn)
+        toolbar_items.extend([self.note_record_btn, self.note_new_btn])
+
+        toolbar_widget = _FlowRow(toolbar_items, spacing=6)
         root.addWidget(toolbar_widget)
 
         # Safety / recovery notice (hidden unless needed)
@@ -4424,24 +4448,23 @@ class SettingsWindow(QDialog):
         # "Capsules") cannot say what the difference looks like, and a user
         # who picks blind ends up thinking the setting does nothing.
         self.meter_previews = []
-        previews_row = QWidget()
-        previews = QHBoxLayout(previews_row)
-        previews.setContentsMargins(0, 0, 0, 0)
-        previews.setSpacing(8)
+        meter_holders = []
         for label, value in overlay.meter_styles():
             column = QVBoxLayout()
+            column.setContentsMargins(0, 0, 0, 0)
             column.setSpacing(3)
             caption = QLabel(t(label))
             caption.setObjectName("muted")
             caption.setAlignment(Qt.AlignmentFlag.AlignHCenter)
             widget = overlay.MeterPreview(value)
             self.meter_previews.append(widget)
-            column.addWidget(widget)
+            column.addWidget(widget, 0, Qt.AlignmentFlag.AlignHCenter)
             column.addWidget(caption)
             holder = QWidget()
             holder.setLayout(column)
-            previews.addWidget(holder)
-        previews.addStretch(1)
+            holder.setFixedWidth(overlay.MeterPreview.WIDTH + 8)
+            meter_holders.append(holder)
+        previews_row = _FlowRow(meter_holders, spacing=8)
         body.addWidget(previews_row)
         cards.append(interface)
 
@@ -5178,6 +5201,12 @@ class SettingsWindow(QDialog):
             link.setObjectName("linkButton")
             link.setCursor(Qt.CursorShape.PointingHandCursor)
             link.setFixedHeight(32)
+            link.ensurePolished()
+            # No fixed minimum: the row must be able to shrink this button
+            # below its full caption at the narrowest window sizes instead
+            # of overflowing the row (the caption elides via the button's
+            # own text handling at the allocated width).
+            link.setMinimumWidth(0)
             link.clicked.connect(
                 lambda _=False, p=tool_page: self.open_tool_drawer(p, True))
             row = _ShortcutRow(label, mirror, clear, link)
@@ -7129,7 +7158,7 @@ class SettingsWindow(QDialog):
                 if hasattr(self, "sidebar_container"):
                     self.sidebar_container.setMinimumWidth(width)
                     self.sidebar_container.setMaximumWidth(max(190, width))
-        self._reflow_settings(narrow)
+        self._reflow_settings(self.width() < 900)
 
     def _reflow_settings(self, narrow):
         """Narrow settings trade the section rail for a compact picker."""
